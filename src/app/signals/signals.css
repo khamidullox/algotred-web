@@ -67,6 +67,18 @@
   margin: 14px 0;
 }
 
+.signal-journal {
+  margin: 14px 0;
+}
+
+.signal-journal h2 {
+  margin: 0 0 4px;
+}
+
+.signal-journal td {
+  white-space: nowrap;
+}
+
 .signal-risk .toolbar {
   margin: 0;
 }

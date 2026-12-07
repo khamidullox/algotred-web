@@ -271,6 +271,81 @@ describe("the day still trading in a file of the data folder", () => {
   });
 });
 
+describe("the journal of the last days", () => {
+  const H = 3_600_000;
+  /** An hourly MT5 export: `perDay` gives the price of each hour of a day. */
+  function hourly(days: readonly number[], hours: (day: number) => readonly number[], price: (day: number, hour: number) => number): string {
+    const rows = days.flatMap((day) =>
+      hours(day).map((hour) => {
+        const at = DateTime.fromMillis(serverDay(day) + hour * H, { zone: ZONE });
+        const value = price(day, hour);
+        return [at.toFormat("yyyy.LL.dd"), at.toFormat("HH:mm:ss"), value.toFixed(2), (value + 1).toFixed(2), (value - 1).toFixed(2), value.toFixed(2), "1", "0", "0"].join("\t");
+      }),
+    );
+    return ["<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>", ...rows].join("\r\n") + "\r\n";
+  }
+
+  it("lists the replay's open position with the day of its signal when there are no hourly candles", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "journal-daily-"));
+    try {
+      // The signal day, the entry day, a day up to 7060: the position is open at midday of the last day.
+      writeFileSync(path.join(dir, "US500_D1.csv"), daily([...DIP, 6950, 7060]));
+      const view = loadSignals({ ...config, dataDir: dir }, serverDay(LAST + 2) + 12 * H);
+      expect(view.journalFrom).toBe(serverDay(LAST + 2 - 14));
+      expect(view.journal).toHaveLength(1);
+      expect(view.journal[0]).toMatchObject({
+        symbol: "US500",
+        direction: "BUY",
+        method: "open",
+        signalDay: serverDay(LAST),
+        entryTime: serverDay(LAST + 1),
+        entryPrice: 6970,
+        exitTime: null,
+      });
+      // Entered at 6970, the entry day closed at 6950.
+      const own = view.journal[0];
+      expect(own?.r).toBeCloseTo(-20 / Math.abs(6970 - (own?.stopLoss ?? 0)), 10);
+      // Fourteen days later the trade is out of the window... and still listed while it is open.
+      expect(loadSignals({ ...config, dataDir: dir }, serverDay(LAST + 40)).journal).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("is the engine's run of the 09:00 Tashkent rule where the terminal passes hourly candles", () => {
+    const feedDir = mkdtempSync(path.join(tmpdir(), "journal-feed-"));
+    const liveDir = mkdtempSync(path.join(tmpdir(), "journal-live-"));
+    try {
+      const us500 = { symbol: "US500", title: "S&P 500", file: "US500_D1.csv", digits: 2, tickSize: 0.01, tickValue: 0.01, lotMin: 0.1, lotStep: 0.1, lotMax: 250, dayOpen: true };
+      writeFileSync(path.join(feedDir, "US500_D1.csv"), daily([...DIP, 7000]));
+      writeFileSync(path.join(feedDir, "feed.json"), JSON.stringify({ version: 1, serverTime: "", server: "Test", currency: "USD", balance: 0, symbols: [us500] }));
+      const closes = [...DIP, 7000];
+      // Every hour of days 200..211 at that day's close; on the entry day the price climbs 5 points an hour, to 10:00.
+      const days = Array.from({ length: LAST + 2 - 200 }, (_, index) => 200 + index);
+      writeFileSync(
+        path.join(liveDir, "US500_H1.csv"),
+        hourly(
+          days,
+          (day) => (day === LAST + 1 ? Array.from({ length: 11 }, (_, hour) => hour) : Array.from({ length: 24 }, (_, hour) => hour)),
+          (day, hour) => (day === LAST + 1 ? 6970 + 5 * hour : (closes[day] as number)),
+        ),
+      );
+      const view = loadSignals(config, serverDay(LAST + 1) + 11 * H, feedDir, liveDir);
+      const own = view.journal.find((trade) => trade.symbol === "US500");
+      expect(own).toMatchObject({ method: "hour", direction: "BUY", signalDay: serverDay(LAST), exitTime: null, exitReason: null });
+      // 31.07.2024 is summer: 09:00 in Tashkent is 07:00 on the server. The engine fills at that hour's open plus its costs.
+      expect(own?.entryTime).toBe(serverDay(LAST + 1) + 7 * H);
+      expect(DateTime.fromMillis(own?.entryTime ?? 0, { zone: "Asia/Tashkent" }).toFormat("HH:mm")).toBe("09:00");
+      expect(own?.entryPrice).toBeGreaterThanOrEqual(7005);
+      // Without the hourly candles the same feed gives the daily replay.
+      expect(loadSignals(config, serverDay(LAST + 1) + 11 * H, feedDir, null).journal).toEqual([]);
+    } finally {
+      rmSync(feedDir, { recursive: true, force: true });
+      rmSync(liveDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("findDailyExport", () => {
   it("takes the TZ name and the name MT5 gives a daily export, and nothing else", () => {
     expect(findDailyExport(dir, "US500")).toBe(path.join(dir, "US500_D1.csv"));

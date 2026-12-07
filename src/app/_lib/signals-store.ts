@@ -18,6 +18,8 @@ import { Sma } from "../../indicators/sma";
 import { closedDailyBars, replayDaily, type DailyState, type DailyTrade } from "../../signals/daily-state";
 import { lotHint, type LotRules } from "../../signals/lot-hint";
 import { readTerminalFeed, type FeedSymbol, type TerminalFeed } from "../../signals/terminal-feed";
+import { getLiveSeries } from "./live-series";
+import { dailyJournal, hourlyJournal, journalFrom, type HourlyInput, type JournalTrade } from "./signals-journal";
 import { RSI2_REVERSION, rsi2ReversionIndexD1 } from "../../strategies/rsi2-reversion-d1";
 
 const DAY_MS = 86_400_000;
@@ -120,6 +122,8 @@ export interface SignalCard {
   readonly nextDay: NextDay | null;
   /** The last closed trades of the replay, newest first. */
   readonly recent: readonly DailyTrade[];
+  /** The replay's trades of the last days, for the page's journal. */
+  readonly journal: readonly JournalTrade[];
 }
 
 export type SignalsSource =
@@ -143,6 +147,10 @@ export interface SignalsView {
   readonly riskPct: number;
   readonly currency: string;
   readonly cards: readonly SignalCard[];
+  /** The rule's trades that were open at some moment since `journalFrom`, newest entry first. */
+  readonly journal: readonly JournalTrade[];
+  /** UTC ms: the first moment the journal looks at. */
+  readonly journalFrom: number;
 }
 
 /**
@@ -218,6 +226,7 @@ function card(input: CardInput, zone: string, riskUsd: number, now: number): Sig
     stopTouchedToday: false,
     nextDay: null,
     recent: [],
+    journal: [],
   };
   if (file === null) return { ...base, problem: `Нет файла ${spec.symbol}_D1.csv в папке данных.` };
   let all: Bar[];
@@ -294,7 +303,22 @@ function card(input: CardInput, zone: string, riskUsd: number, now: number): Sig
     stopTouchedToday: (state.kind === "open" || state.kind === "exit") && touched(state.position.direction, state.position.stopLoss),
     nextDay,
     recent: replay.trades.slice(-RECENT_TRADES).reverse(),
+    journal: dailyJournal({
+      symbol: spec.symbol,
+      title: input.title,
+      digits: spec.digits,
+      zone,
+      from: journalFrom(now, zone),
+      daily: bars,
+      trades: replay.trades,
+      position: state.kind === "open" || state.kind === "exit" ? state.position : null,
+    }),
   };
+}
+
+/** The journals of the cards, newest entry first. */
+function journalOf(cards: readonly SignalCard[]): JournalTrade[] {
+  return cards.flatMap((own) => own.journal).sort((a, b) => b.entryTime - a.entryTime);
 }
 
 /**
@@ -330,6 +354,8 @@ function fromFiles(config: Config, now: number, feedProblem: string | null): Sig
     riskPct: config.riskPerTradePct,
     currency: "USD",
     cards: [...own, ...extra],
+    journal: journalOf([...own, ...extra]),
+    journalFrom: journalFrom(now, zone),
   };
 }
 
@@ -349,9 +375,34 @@ function feedCard(feed: TerminalFeed, own: FeedSymbol, zone: string, riskUsd: nu
   return card(input, zone, riskUsd, now);
 }
 
-function fromFeed(config: Config, feed: TerminalFeed, now: number): SignalsView {
+function fromFeed(config: Config, feed: TerminalFeed, now: number, liveDir: string | null): SignalsView {
+  const zone = config.brokerTimeZone;
   const accountSize = feed.balance > 0 ? feed.balance : config.initialCapitalUsd;
   const riskUsd = (accountSize * config.riskPerTradePct) / 100;
+  const cards = feed.symbols.map((own) => feedCard(feed, own, zone, riskUsd, now));
+  const from = journalFrom(now, zone);
+  // Where the terminal passes hourly candles, the journal is the engine's run of the 09:00 rule.
+  const inputs: HourlyInput[] = [];
+  for (const own of feed.symbols) {
+    const hourly = getLiveSeries(liveDir, own.symbol, "H1", zone);
+    if (hourly === null) continue;
+    let daily: Bar[];
+    try {
+      daily = readDaily(path.join(feed.dir, own.file), zone);
+    } catch {
+      continue;
+    }
+    inputs.push({
+      symbol: own.symbol,
+      title: own.title === "" ? own.symbol : own.title,
+      digits: own.digits,
+      daily,
+      hourly: hourly.bars,
+      quarter: getLiveSeries(liveDir, own.symbol, "M15", zone)?.bars ?? [],
+    });
+  }
+  const hourly = hourlyJournal(config, inputs, from);
+  const journal = journalOf(cards.map((own) => ({ ...own, journal: hourly.get(own.symbol) ?? own.journal })));
   return {
     strategy: rsi2ReversionIndexD1.name,
     riskUsd,
@@ -359,18 +410,22 @@ function fromFeed(config: Config, feed: TerminalFeed, now: number): SignalsView 
     accountSize,
     riskPct: config.riskPerTradePct,
     currency: feed.currency,
-    cards: feed.symbols.map((own) => feedCard(feed, own, config.brokerTimeZone, riskUsd, now)),
+    cards,
+    journal,
+    journalFrom: from,
   };
 }
 
 /**
  * The state of the strategy on the latest daily bars. With `feedDir` the live
  * feed of the MT5 indicator is used when it is there and readable; otherwise,
- * and always without `feedDir`, the daily files of the data folder.
+ * and always without `feedDir`, the daily files of the data folder. With
+ * `liveDir` the journal of the last days is the engine's run of the 09:00 rule
+ * over the terminal's hourly candles (TZ 17.53).
  */
-export function loadSignals(config: Config, now: number = Date.now(), feedDir: string | null = null): SignalsView {
+export function loadSignals(config: Config, now: number = Date.now(), feedDir: string | null = null, liveDir: string | null = null): SignalsView {
   if (feedDir === null) return fromFiles(config, now, null);
   const read = readTerminalFeed(feedDir, now);
-  if (read.kind === "ok") return fromFeed(config, read.feed, now);
+  if (read.kind === "ok") return fromFeed(config, read.feed, now, liveDir);
   return fromFiles(config, now, read.kind === "broken" ? read.problem : null);
 }

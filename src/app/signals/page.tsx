@@ -6,6 +6,8 @@ import { formatInZone } from "../../data/time";
 import type { DailyPosition, DailyTrade } from "../../signals/daily-state";
 import { defaultFeedDir, FEED_FOLDER } from "../../signals/terminal-feed";
 import { RSI2_REVERSION } from "../../strategies/rsi2-reversion-d1";
+import { defaultLiveDir } from "../_lib/live-series";
+import { JOURNAL_DAYS, type JournalTrade } from "../_lib/signals-journal";
 import { loadSignals, STALE_AFTER_DAYS, type SignalCard, type SignalsSource } from "../_lib/signals-store";
 import { AutoRefresh, LotAdvice, RiskForm, type RiskDefaults } from "./risk-controls";
 import "./signals.css";
@@ -86,7 +88,10 @@ export default async function SignalsPage(props: { searchParams: Promise<Record<
   const past = wanted !== null && wanted.isValid ? wanted.startOf("day") : null;
   // A past date is answered from the files of the data folder: the end of the chosen
   // server day stands in for "now", later bars are not looked at.
-  const view = past === null ? loadSignals(config, Date.now(), defaultFeedDir()) : loadSignals(config, past.plus({ days: 1 }).toMillis());
+  const view =
+    past === null
+      ? loadSignals(config, Date.now(), defaultFeedDir(), defaultLiveDir())
+      : loadSignals(config, past.plus({ days: 1 }).toMillis());
   const day = (ms: number): string => formatInZone(ms, zone, "dd.LL.yyyy");
   const count = (kind: string): number => view.cards.filter((card) => card.problem === null && card.state.kind === kind).length;
   const fromFiles = view.source.kind === "files";
@@ -130,6 +135,8 @@ export default async function SignalsPage(props: { searchParams: Promise<Record<
       <div className="banner">
         Сигналов на вход: {count("enter")}. Открытых позиций: {count("open")}. Сигналов на выход: {count("exit")}.
       </div>
+
+      <JournalSection journal={view.journal} from={view.journalFrom} zone={zone} past={past !== null} />
       {past === null && stale.length > 0 && (
         <div className="banner bad">
           Данные устарели: последняя дневная свеча — {day(Math.max(...stale.map((card) => card.asOf ?? 0)))}. Чтобы увидеть
@@ -182,6 +189,82 @@ export default async function SignalsPage(props: { searchParams: Promise<Record<
         </ul>
       </div>
     </>
+  );
+}
+
+/** The rule's trades of the last days: what someone who was away has missed. */
+function JournalSection(props: { journal: readonly JournalTrade[]; from: number; zone: string; past: boolean }) {
+  const { journal, from, zone, past } = props;
+  const day = (ms: number): string => formatInZone(ms, zone, "dd.LL");
+  const tashkent = (ms: number): string => DateTime.fromMillis(ms, { zone: "Asia/Tashkent" }).toFormat("dd.LL HH:mm");
+  const when = (trade: JournalTrade, time: number): string => (trade.method === "hour" ? tashkent(time) : `${day(time)}, открытие`);
+  const signed = (value: number): string => `${value >= 0 ? "+" : ""}${value.toFixed(2)}`;
+  const byHour = [...new Set(journal.filter((trade) => trade.method === "hour").map((trade) => trade.title))];
+  const byOpen = [...new Set(journal.filter((trade) => trade.method === "open").map((trade) => trade.title))];
+  return (
+    <section className="card signal-journal">
+      <h2>
+        Сделки правила за {JOURNAL_DAYS} дней{past ? " до выбранной даты" : ""}
+      </h2>
+      <p className="muted">
+        С {day(from)}. Это сделки правила, а не вашего счёта: если вы в них не входили, закрывать нечего.
+      </p>
+      {journal.length === 0 ? (
+        <p>Сигналов в эти дни не было.</p>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Индекс</th>
+                <th>Сделка</th>
+                <th>Сигнал по закрытию</th>
+                <th>Вход</th>
+                <th>Стоп</th>
+                <th>Выход</th>
+                <th>Итог, R</th>
+              </tr>
+            </thead>
+            <tbody>
+              {journal.map((trade) => {
+                const price = (value: number): string => value.toFixed(trade.digits);
+                return (
+                  <tr key={`${trade.symbol}-${trade.entryTime}`}>
+                    <td>{trade.title}</td>
+                    <td>{DIRECTION[trade.direction]}</td>
+                    <td>{trade.signalDay === null ? "—" : day(trade.signalDay)}</td>
+                    <td>
+                      {when(trade, trade.entryTime)} · {price(trade.entryPrice)}
+                    </td>
+                    <td>{price(trade.stopLoss)}</td>
+                    <td>
+                      {trade.exitTime === null || trade.exitPrice === null
+                        ? "открыта"
+                        : `${trade.exitReason === "stop" ? `${day(trade.exitTime)}, стоп` : when(trade, trade.exitTime)} · ${price(trade.exitPrice)}`}
+                    </td>
+                    <td className={trade.r >= 0 ? "ok" : "bad"}>
+                      {trade.exitTime === null ? `сейчас ${signed(trade.r)}` : signed(trade.r)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {byHour.length > 0 && (
+        <p className="note">
+          {byHour.join(", ")}: тот же расчёт, что в проверке правила, по свечам из MetaTrader — вход и выход в 9:00 по Ташкенту,
+          итог после издержек (ТЗ 17.49).
+        </p>
+      )}
+      {byOpen.length > 0 && (
+        <p className="note">
+          {byOpen.join(", ")}: по дневным свечам — вход и выход по открытию дня, итог до издержек. С приказами в 9:00 цены и итог
+          немного другие.
+        </p>
+      )}
+    </section>
   );
 }
 
