@@ -102,4 +102,5 @@ const push = spawnSync("npx tsx tools/cloud/push-snapshot.ts", { shell: true, st
 console.log(`\nГотово. Сайт: ${SITE}`);
 console.log("Браузер спросит имя и пароль: имя любое (можно одну букву), пароль — тот, что вы ввели.");
 console.log(push.status === 0 ? "Первый снимок уже на сайте." : "Первый снимок не ушёл: посмотрите сообщение выше.");
-console.log("Чтобы сайт обновлялся, держите открытым окно с командой:  npm run cloud:push");
+console.log("Чтобы сайт обновлялся, отправка должна работать: либо автозапуск (npm run cloud:autostart, один раз), либо открытое окно с командой npm run cloud:push.");
+console.log("Проверить, работает ли она: npm run cloud:status");

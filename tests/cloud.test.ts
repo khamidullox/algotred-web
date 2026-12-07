@@ -8,7 +8,22 @@ import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { POST } from "../src/app/api/snapshot/route";
 import { accessFor, pushAllowed, SNAPSHOT_ROUTE } from "../src/app/_lib/site-access";
 import { buildSnapshot, parseSnapshot, SNAPSHOT_MAX_BYTES } from "../src/app/_lib/snapshot";
-import { afterPush, CHANGE_GAP_MS, DAILY_CAP, HEARTBEAT_MS, NO_PUSHES, parsePushState, pushDecision, snapshotFingerprint, type PushState } from "../src/app/_lib/snapshot-push";
+import {
+  afterPush,
+  CHANGE_GAP_MS,
+  CHECK_EVERY_MS,
+  DAILY_CAP,
+  HEARTBEAT_MS,
+  NO_PUSHES,
+  parsePushState,
+  parseWatcherMark,
+  pushDecision,
+  snapshotFingerprint,
+  watcherAlive,
+  watcherMark,
+  WATCHER_SILENT_MS,
+  type PushState,
+} from "../src/app/_lib/snapshot-push";
 import { readSnapshotText, writeSnapshotText } from "../src/app/_lib/snapshot-store";
 import { loadStrategyStats } from "../src/app/_lib/strategy-stats";
 import { loadConfig, parseConfig, type Config } from "../src/config";
@@ -340,5 +355,38 @@ describe("when the computer sends a snapshot", () => {
     expect(parsePushState("null")).toEqual(NO_PUSHES);
     expect(parsePushState('{"sentAt":"x"}')).toEqual(NO_PUSHES);
     expect(parsePushState('{"sentAt":[3,"x",1],"fingerprint":5}')).toEqual({ sentAt: [1, 3], fingerprint: null });
+  });
+});
+
+describe("one watcher at a time", () => {
+  const T0 = Date.UTC(2026, 11, 7, 6, 0);
+  const mark = watcherMark(4242, T0);
+
+  it("takes a fresh mark for a watcher at work", () => {
+    expect(parseWatcherMark(mark)).toEqual({ pid: 4242, at: T0 });
+    expect(watcherAlive(mark, T0)).toBe(true);
+    expect(watcherAlive(mark, T0 + CHECK_EVERY_MS)).toBe(true);
+    // A look that took long: the mark is rewritten once a minute, plus the look itself.
+    expect(watcherAlive(mark, T0 + WATCHER_SILENT_MS - 1)).toBe(true);
+  });
+
+  it("takes an old mark for a watcher that has died", () => {
+    expect(watcherAlive(mark, T0 + WATCHER_SILENT_MS)).toBe(false);
+    expect(watcherAlive(mark, T0 + 86_400_000)).toBe(false);
+    // The clock was moved back: a mark from far ahead must not block a start for ever.
+    expect(watcherAlive(mark, T0 - WATCHER_SILENT_MS)).toBe(false);
+    expect(watcherAlive(mark, T0 - CHECK_EVERY_MS)).toBe(true);
+  });
+
+  it("takes no file and a broken file for no watcher", () => {
+    for (const text of [null, "", "null", "{}", "not json", '{"pid":"7","at":1}', '{"pid":0,"at":1}', '{"pid":7,"at":"now"}', '{"pid":7.5,"at":1}', "[1,2]"]) {
+      expect(parseWatcherMark(text)).toBeNull();
+      expect(watcherAlive(text, T0)).toBe(false);
+    }
+  });
+
+  it("gives a silent watcher longer than one look takes, and less than the half-hour between sends", () => {
+    expect(WATCHER_SILENT_MS).toBeGreaterThan(CHECK_EVERY_MS + 30_000);
+    expect(WATCHER_SILENT_MS).toBeLessThan(HEARTBEAT_MS);
   });
 });

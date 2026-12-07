@@ -83,3 +83,41 @@ export function parsePushState(text: string): PushState {
     return NO_PUSHES;
   }
 }
+
+/** A running watcher rewrites its mark at every look; after this long without one it is taken for dead. */
+export const WATCHER_SILENT_MS = 3 * CHECK_EVERY_MS;
+
+export interface WatcherMark {
+  readonly pid: number;
+  /** When the watcher last looked, UTC ms. */
+  readonly at: number;
+}
+
+/** The text a watcher keeps in its mark file. */
+export function watcherMark(pid: number, now: number): string {
+  return JSON.stringify({ pid, at: now } satisfies WatcherMark);
+}
+
+/** The mark from the text of its file; null for no file and for anything that is not a mark. */
+export function parseWatcherMark(text: string | null): WatcherMark | null {
+  if (text === null) return null;
+  try {
+    const raw = JSON.parse(text) as Partial<WatcherMark> | null;
+    if (raw === null || typeof raw !== "object") return null;
+    const { pid, at } = raw;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
+    if (typeof at !== "number" || !Number.isFinite(at)) return null;
+    return { pid, at };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when a watcher is at work: its mark is fresh. A mark far in the future
+ * (the clock was moved) counts as dead too, so that it cannot block a start for ever.
+ */
+export function watcherAlive(text: string | null, now: number): boolean {
+  const mark = parseWatcherMark(text);
+  return mark !== null && Math.abs(now - mark.at) < WATCHER_SILENT_MS;
+}

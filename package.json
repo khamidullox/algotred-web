@@ -17,7 +17,10 @@
     "cloud:push": "tsx tools/cloud/push-snapshot.ts --watch",
     "cloud:push:once": "tsx tools/cloud/push-snapshot.ts",
     "cloud:setup": "node tools/cloud/setup.mjs",
-    "cloud:deploy": "node tools/cloud/deploy.mjs"
+    "cloud:deploy": "node tools/cloud/deploy.mjs",
+    "cloud:autostart": "node tools/cloud/autostart.mjs install",
+    "cloud:autostart:remove": "node tools/cloud/autostart.mjs remove",
+    "cloud:status": "node tools/cloud/autostart.mjs status"
   },
   "dependencies": {
     "@vercel/blob": "^2.9.0",
