@@ -6,6 +6,12 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
       "port": 3000
+    },
+    {
+      "name": "web-cloud",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["tools/cloud/dev-cloud.mjs"],
+      "port": 3100
     }
   ]
 }

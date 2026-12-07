@@ -32,8 +32,11 @@
     "src/**/*.tsx",
     "tests/**/*.ts",
     "research/**/*.ts",
+    "tools/**/*.ts",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next-cloud/types/**/*.ts",
+    ".next-cloud/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

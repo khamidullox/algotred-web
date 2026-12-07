@@ -1,20 +1,59 @@
-.signal-card {
-  margin: 14px 0;
+/* The "Signals" page: the index cards, the trade hint, the RSI gauge, the
+   journal and the curve of the rule's result (TZ 17.55). */
+
+.signal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 14px;
 }
 
-.signal-card h2 {
+.signal-card {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+
+.signal-card > * {
+  margin: 0;
+}
+
+/* A card that asks for an action today stands out from the quiet ones. */
+.signal-card.state-enter,
+.signal-card.state-exit {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+}
+
+.signal-card.state-open {
+  border-color: color-mix(in srgb, var(--info) 55%, var(--border));
+}
+
+.signal-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px 12px;
-  margin: 0 0 4px;
+}
+
+.signal-head h3 {
+  margin: 0;
+  font-size: 1.08rem;
+}
+
+.signal-head h3 .muted {
+  font-family: var(--font-data);
+  font-size: 0.8rem;
+  font-weight: 400;
 }
 
 .signal-state {
   padding: 2px 10px;
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   font-weight: 600;
-  border: 1px solid currentColor;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 50%, transparent);
   border-radius: 999px;
 }
 
@@ -28,33 +67,54 @@
 }
 
 .signal-open {
-  color: var(--good);
+  color: var(--info);
 }
 
-.signal-card .facts {
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+.signal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.signal-card details {
-  margin-top: 8px;
+.signal-top p {
+  margin: 0;
+}
+
+.spark-wrap {
+  flex: none;
+  color: var(--muted);
+}
+
+.spark {
+  display: block;
+}
+
+.spark circle {
+  fill: var(--text);
 }
 
 /* The hint for a trade: entry, stop, lot, exit, one under another. */
 .signal-plan {
   display: grid;
-  gap: 6px;
-  margin: 10px 0;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--surface-2);
   border-left: 3px solid var(--accent);
+  border-radius: 0 10px 10px 0;
 }
 
 .signal-plan > div {
   display: grid;
-  grid-template-columns: 5.5rem 1fr;
+  grid-template-columns: 5.6rem 1fr;
   gap: 4px 12px;
 }
 
 .signal-plan dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  align-self: start;
   color: var(--muted);
   font-size: 0.85rem;
 }
@@ -63,39 +123,211 @@
   margin: 0;
 }
 
+/* RSI(2) between 0 and 100; the two ends are where the rule acts. */
+.rsi-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.rsi-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.rsi-value {
+  min-width: 3.2rem;
+  text-align: right;
+  font-weight: 600;
+}
+
+.gauge {
+  position: relative;
+  height: 8px;
+  background: var(--surface-2);
+  border-radius: 999px;
+}
+
+.gauge-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--accent) 55%, var(--surface-2));
+}
+
+.gauge-zone.buy {
+  left: 0;
+  border-radius: 999px 0 0 999px;
+}
+
+.gauge-zone.sell {
+  border-radius: 0 999px 999px 0;
+}
+
+.gauge-mark {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  background: var(--text);
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.signal-card .facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.signal-card .facts dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.signal-card .facts dd span {
+  margin-left: 4px;
+  font-family: var(--font-text);
+  font-size: 0.8rem;
+}
+
+.signal-card details {
+  margin: 0;
+}
+
 .signal-risk {
   margin: 14px 0;
-}
-
-.signal-journal {
-  margin: 14px 0;
-}
-
-.signal-journal h2 {
-  margin: 0 0 4px;
-}
-
-.signal-journal td {
-  white-space: nowrap;
 }
 
 .signal-risk .toolbar {
   margin: 0;
 }
 
-.signal-risk input[type="number"] {
-  width: 11rem;
-  min-height: 36px;
-  padding: 6px 10px;
-  font: inherit;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+.signal-risk .toolbar label {
+  display: grid;
+  gap: 4px;
 }
 
-.banner.ok {
-  color: var(--good);
+.signal-risk .field-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.signal-risk input[type="number"] {
+  width: 11rem;
+  min-height: 38px;
+  padding: 6px 10px;
+  font: 500 1rem var(--font-data);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.signal-journal td {
+  white-space: nowrap;
+}
+
+.signal-journal > p:first-child {
+  margin-top: 0;
+}
+
+/* The curve of the rule's result. */
+.curve-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+
+.curve-wrap {
+  position: relative;
+  min-width: 0;
+  touch-action: pan-y;
+  border-radius: 8px;
+}
+
+.curve-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.curve {
+  display: block;
+  max-width: 100%;
+}
+
+.curve-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.curve-zero {
+  stroke: color-mix(in srgb, var(--muted) 55%, var(--border));
+  stroke-width: 1;
+}
+
+.curve-cross {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.curve-label {
+  fill: var(--muted);
+  font: 11px var(--font-data);
+}
+
+.curve-end {
+  fill: var(--text);
+  font: 600 12px var(--font-data);
+}
+
+.curve-area {
+  fill: color-mix(in srgb, var(--series) 10%, transparent);
+}
+
+.curve-line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.curve-dot {
+  fill: var(--series);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.curve-tip {
+  position: absolute;
+  top: 6px;
+  z-index: 2;
+  display: grid;
+  gap: 1px;
+  padding: 8px 10px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  color: var(--muted);
+  background: #0d131a;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 50%);
+  pointer-events: none;
+}
+
+.curve-tip strong {
+  font: 600 1rem var(--font-data);
+  color: var(--text);
 }
 
 @media (max-width: 520px) {

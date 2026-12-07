@@ -1,0 +1,11 @@
+# Only the site's own code goes to Vercel (TZ 17.55). Everything else stays on
+# the computer: candles (data/), saved runs (reports/), research, tools, the TZ,
+# the config with broker costs, keys in .env files.
+# tools/cloud/deploy.mjs checks the list of files before every upload.
+/*
+!/src
+!/package.json
+!/package-lock.json
+!/next.config.ts
+!/tsconfig.json
+!/vercel.json

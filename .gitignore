@@ -15,3 +15,11 @@ reports/dev/
 
 # Compiled MT5 programs: built from the .mq5 next to them
 tools/mt5/*.ex5
+
+# The second build folder of tools/cloud/dev-cloud.mjs, the Vercel CLI link,
+# and the record of what tools/cloud/push-snapshot.ts has sent
+.next-cloud/
+.vercel
+.cloud-push.json
+
+.vercel

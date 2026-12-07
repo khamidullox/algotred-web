@@ -13,9 +13,14 @@
     "validate": "tsx src/cli.ts validate",
     "backtest": "tsx src/cli.ts backtest",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "cloud:push": "tsx tools/cloud/push-snapshot.ts --watch",
+    "cloud:push:once": "tsx tools/cloud/push-snapshot.ts",
+    "cloud:setup": "node tools/cloud/setup.mjs",
+    "cloud:deploy": "node tools/cloud/deploy.mjs"
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "lightweight-charts": "^5.3.0",
     "luxon": "^3.7.2",
     "next": "^16.4.6",

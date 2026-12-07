@@ -6,6 +6,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { lotHint, type LotRules } from "../../signals/lot-hint";
+import { Term } from "../_components/term";
 
 export interface RiskDefaults {
   readonly deposit: number;
@@ -88,7 +89,9 @@ export function RiskForm({ defaults }: { defaults: RiskDefaults }) {
     <div className="card signal-risk">
       <div className="toolbar">
         <label>
-          Депозит, {defaults.currency}
+          <span className="field-name">
+            Депозит, {defaults.currency} <Term k="deposit" />
+          </span>
           <input
             type="number"
             inputMode="decimal"
@@ -104,7 +107,9 @@ export function RiskForm({ defaults }: { defaults: RiskDefaults }) {
           />
         </label>
         <label>
-          Риск на сделку, %
+          <span className="field-name">
+            Риск на сделку, % <Term k="risk" />
+          </span>
           <input
             type="number"
             inputMode="decimal"

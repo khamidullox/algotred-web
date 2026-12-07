@@ -26,6 +26,8 @@ const DAY_MS = 86_400_000;
 /** Data older than this many days is called out: a weekend plus a holiday fits inside. */
 export const STALE_AFTER_DAYS = 4;
 const RECENT_TRADES = 5;
+/** About three months of daily closes. */
+const SPARK_BARS = 60;
 
 const TITLES: Readonly<Record<string, string>> = {
   US500: "S&P 500",
@@ -124,6 +126,8 @@ export interface SignalCard {
   readonly recent: readonly DailyTrade[];
   /** The replay's trades of the last days, for the page's journal. */
   readonly journal: readonly JournalTrade[];
+  /** The closes of the last closed daily bars, oldest first: a small picture of where the price has been. */
+  readonly spark: readonly number[];
 }
 
 export type SignalsSource =
@@ -227,6 +231,7 @@ function card(input: CardInput, zone: string, riskUsd: number, now: number): Sig
     nextDay: null,
     recent: [],
     journal: [],
+    spark: [],
   };
   if (file === null) return { ...base, problem: `Нет файла ${spec.symbol}_D1.csv в папке данных.` };
   let all: Bar[];
@@ -313,6 +318,7 @@ function card(input: CardInput, zone: string, riskUsd: number, now: number): Sig
       trades: replay.trades,
       position: state.kind === "open" || state.kind === "exit" ? state.position : null,
     }),
+    spark: bars.slice(-SPARK_BARS).map((bar) => bar.close),
   };
 }
 
