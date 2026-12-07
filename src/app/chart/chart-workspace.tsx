@@ -1,18 +1,56 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AnyTimeframe, SymbolName } from "../../config";
 import type { ApiError, BarsResponse, ChartBar, ChartOrder, ChartTrade, NewsItem, NewsResponse, RunResponse, RunSummary } from "../_lib/api-types";
-import { aggregateH4, atr, barAtOrBefore, channel, rsiWilder, sma, swingLevels } from "../_lib/chart-math";
-import { CHANNEL_COLOR, NEWS_COLORS, ProChart, SMA_FAST_COLOR, SMA_SLOW_COLOR, type Focus, type Studies } from "./pro-chart";
-import { GUIDES, guideFor, type StrategyGuide, type ViewTimeframe } from "./strategy-guide";
+import { heikinAshi } from "../_lib/chart-indicators";
+import { aggregateH4, atr, barAtOrBefore } from "../_lib/chart-math";
+import {
+  acrossBreak,
+  addProblem,
+  addStudy,
+  buildStudy,
+  CHART_TYPE_TITLES,
+  CHART_TYPES,
+  DEFAULT_SETUP,
+  ensureStudy,
+  GROUP_TITLES,
+  parseDrawings,
+  parseSetup,
+  restartIndex,
+  SCALE_MODES,
+  SCALE_TITLES,
+  SPLIT_COLOR,
+  STUDIES,
+  STUDY_COLOR_NAMES,
+  STUDY_COLORS,
+  studyDefinition,
+  studyTitle,
+  updateStudy,
+  withStrategyStudies,
+  type ChartSetup,
+  type Drawing,
+  type StudyGroup,
+  type StudyInstance,
+  type StudyKind,
+  type StudyOutput,
+  type StudyParam,
+} from "../_lib/chart-studies";
+import { Icon } from "./icons";
+import { Popover } from "./popover";
+import { NEWS_COLORS, ProChart, type Focus, type ProChartHandle, type Tool } from "./pro-chart";
+import { LevelsGuide, RunPanel } from "./run-panel";
+import { guideFor, type StrategyGuide, type ViewTimeframe } from "./strategy-guide";
 
 const VIEW_TIMEFRAMES: readonly ViewTimeframe[] = ["M1", "M5", "M15", "H1", "H4", "D1"];
 /** Bars of the file timeframe per request; H4 needs four hours per candle. */
 const CHUNK: Record<ViewTimeframe, number> = { M1: 3000, M5: 3000, M15: 3000, H1: 3000, H4: 5000, D1: 3000 };
 /** Beyond this many loaded bars the chart stops loading more history. */
 const MAX_BARS = 60000;
-const LINES_KEY = "algotred-chart-lines";
+/** Where the browser keeps the person's chart: the setup, the drawings, and the horizontal lines of the page before TZ 17.57. */
+const SETUP_KEY = "algotred-chart-setup";
+const DRAWINGS_KEY = "algotred-chart-drawings";
+const OLD_LINES_KEY = "algotred-chart-lines";
 
 interface Loaded {
   readonly key: string;
@@ -66,21 +104,19 @@ function newsValue(item: NewsItem, value: number | null): string {
   return `${Number(value.toFixed(3))}${suffix}${item.unit === 1 ? "%" : ""}`;
 }
 
-function readLines(): Record<string, number[]> {
+function readStored(key: string): string | null {
   try {
-    const raw = window.localStorage.getItem(LINES_KEY);
-    const parsed = raw === null ? {} : (JSON.parse(raw) as unknown);
-    return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, number[]>) : {};
+    return window.localStorage.getItem(key);
   } catch {
-    return {};
+    return null;
   }
 }
 
-function saveLines(lines: Record<string, number[]>): void {
+function store(key: string, value: unknown): void {
   try {
-    window.localStorage.setItem(LINES_KEY, JSON.stringify(lines));
+    window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Private window or blocked storage: the lines live until the page is reloaded.
+    // Private window or blocked storage: the chart keeps its setup until the page is reloaded.
   }
 }
 
@@ -90,6 +126,8 @@ async function fetchBars(query: URLSearchParams): Promise<BarsResponse> {
   if ("error" in body) throw new Error(body.error);
   return body;
 }
+
+const number = (value: number | undefined, places: number): string => (value === undefined || !Number.isFinite(value) ? "—" : value.toFixed(places));
 
 export function ChartWorkspace({
   symbols,
@@ -113,17 +151,16 @@ export function ChartWorkspace({
   const [loading, setLoading] = useState(false);
   const busy = useRef(false);
 
-  const [smaFast, setSmaFast] = useState(false);
-  const [smaSlow, setSmaSlow] = useState(false);
-  const [rsiPeriod, setRsiPeriod] = useState(0);
-  const [showChannel, setShowChannel] = useState(false);
-  const [showSwings, setShowSwings] = useState(false);
-
-  const [allLines, setAllLines] = useState<Record<string, number[]>>({});
-  const [drawing, setDrawing] = useState(false);
+  const [setup, setSetup] = useState<ChartSetup>(DEFAULT_SETUP);
+  const [allDrawings, setAllDrawings] = useState<Record<string, Drawing[]>>({});
+  /** True once the browser's copy has been read: nothing is saved over it before that. */
+  const [restored, setRestored] = useState(false);
+  const [tool, setTool] = useState<Tool>("none");
+  const [expanded, setExpanded] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
   const [focus, setFocus] = useState<Focus | null>(null);
   const focusToken = useRef(0);
+  const chartApi = useRef<ProChartHandle>(null);
 
   const [newsMode, setNewsMode] = useState<"none" | "HIGH" | "MODERATE">("HIGH");
   const [news, setNews] = useState<readonly NewsItem[]>([]);
@@ -136,7 +173,39 @@ export function ChartWorkspace({
   const [runError, setRunError] = useState<string | null>(null);
   const pendingFirstTrade = useRef(false);
 
-  useEffect(() => setAllLines(readLines()), []);
+  useEffect(() => {
+    setSetup(parseSetup(readStored(SETUP_KEY)));
+    setAllDrawings(parseDrawings(readStored(DRAWINGS_KEY) ?? readStored(OLD_LINES_KEY)));
+    setRestored(true);
+  }, []);
+  useEffect(() => {
+    if (restored) store(SETUP_KEY, setup);
+  }, [restored, setup]);
+  useEffect(() => {
+    if (restored) store(DRAWINGS_KEY, allDrawings);
+  }, [restored, allDrawings]);
+
+  // Esc puts the drawing tool down, then brings the chart back from the whole window.
+  useEffect(() => {
+    if (tool === "none" && !expanded) return;
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || document.querySelector(".tv-pop") !== null) return;
+      if (tool !== "none") setTool("none");
+      else setExpanded(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [tool, expanded]);
+
+  // The page under a chart that fills the window does not scroll.
+  useEffect(() => {
+    if (!expanded) return;
+    const before = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = before;
+    };
+  }, [expanded]);
 
   // A fresh window: the latest bars, or around a moment, or from a date.
   // A symbol without M1 or M5 exports falls back to H1.
@@ -293,6 +362,13 @@ export function ChartWorkspace({
     if (loaded === null) return [];
     return loaded.timeframe === "H4" ? aggregateH4(loaded.bars) : loaded.bars;
   }, [loaded]);
+  /** The candles as drawn. Indicators and trades always use the real bars. */
+  /** The first bar after the hidden holdout set: nothing is computed across that break. */
+  const restart = useMemo(() => restartIndex(bars, loaded?.hiddenTo ?? null), [bars, loaded]);
+  const drawn = useMemo<readonly ChartBar[]>(
+    () => (setup.type === "heikin" ? acrossBreak(bars, restart, heikinAshi) : bars),
+    [bars, restart, setup.type],
+  );
 
   // Calendar releases over the loaded bars, for the flags and the legend.
   const newsFrom = bars[0]?.time;
@@ -332,17 +408,15 @@ export function ChartWorkspace({
     return map;
   }, [news, bars]);
 
-  const studies = useMemo<Studies>(() => {
-    const closes = bars.map((bar) => bar.close);
-    return {
-      smaFast: smaFast ? sma(closes, 50) : null,
-      smaSlow: smaSlow ? sma(closes, 200) : null,
-      rsi: rsiPeriod > 0 ? { period: rsiPeriod, values: rsiWilder(closes, rsiPeriod) } : null,
-      channel: showChannel ? channel(bars, 20) : null,
-      swings: showSwings ? swingLevels(bars, 10, 120) : null,
-    };
-  }, [bars, smaFast, smaSlow, rsiPeriod, showChannel, showSwings]);
-  const atrValues = useMemo(() => atr(bars, 14), [bars]);
+  // What every indicator on show draws, and the same list in the order of the panes.
+  const studies = setup.studies;
+  const outputs = useMemo(() => {
+    const map = new Map<string, StudyOutput>();
+    for (const item of studies) if (!item.hidden) map.set(item.id, buildStudy(item, bars, restart));
+    return map;
+  }, [studies, bars, restart]);
+  const plots = useMemo(() => [...outputs.values()], [outputs]);
+  const atrValues = useMemo(() => acrossBreak(bars, restart, (part) => atr(part, 14)), [bars, restart]);
 
   const trades = useMemo<readonly ChartTrade[]>(
     () => run?.trades.filter((trade) => trade.symbol === symbol) ?? [],
@@ -374,12 +448,20 @@ export function ChartWorkspace({
     focusOn(first.entryTime);
   }, [run, trades, focusOn]);
 
+  const setStudies = (change: (list: readonly StudyInstance[]) => readonly StudyInstance[]): void =>
+    setSetup((now) => ({ ...now, studies: change(now.studies) }));
+
+  /** The timeframe and the levels a strategy looks at, so that its trades are read against them. */
   const applyGuide = (next: StrategyGuide): void => {
     setView(next.timeframe);
-    setShowChannel(next.overlay === "channel");
-    setShowSwings(next.overlay === "swings");
-    if (next.name === "BreakoutRetestV1-B") setSmaSlow(true);
-    if (next.name === "Rsi2ReversionD1") setRsiPeriod(2);
+    setStudies((list) => {
+      let shown = list.filter(
+        (item) => !(item.kind === "donchian" && next.overlay !== "channel") && !(item.kind === "swings" && next.overlay !== "swings"),
+      );
+      if (next.overlay === "channel") shown = ensureStudy(shown, "donchian", { period: 20 });
+      if (next.overlay === "swings") shown = ensureStudy(shown, "swings", { wings: 10 });
+      return withStrategyStudies(shown, next.name);
+    });
   };
 
   const showExample = (next: StrategyGuide): void => {
@@ -392,57 +474,136 @@ export function ChartWorkspace({
     setRunId(chosen.id);
   };
 
-  const lines = allLines[symbol] ?? [];
-  const setLines = (next: number[]): void => {
-    const all = { ...allLines, [symbol]: next };
-    setAllLines(all);
-    saveLines(all);
-  };
-  const addLine = useCallback(
-    (price: number) => {
-      const digits = loaded?.digits ?? 5;
-      const rounded = Number(price.toFixed(digits));
-      setAllLines((now) => {
-        const all = { ...now, [symbol]: [...(now[symbol] ?? []), rounded] };
-        saveLines(all);
-        return all;
-      });
+  const drawings = useMemo(() => allDrawings[symbol] ?? [], [allDrawings, symbol]);
+  const setDrawings = (change: (list: readonly Drawing[]) => readonly Drawing[]): void =>
+    setAllDrawings((now) => ({ ...now, [symbol]: [...change(now[symbol] ?? [])] }));
+  const onDraw = useCallback(
+    (drawing: Drawing) => {
+      setAllDrawings((now) => ({ ...now, [symbol]: [...(now[symbol] ?? []), drawing] }));
+      setTool("none");
     },
-    [loaded, symbol],
+    [symbol],
   );
+
+  const saveImage = (): void => {
+    const shot = chartApi.current?.screenshot();
+    if (shot == null) return;
+    // The picture of the chart has no legend: the name and the indicators are written into its corner.
+    const canvas = document.createElement("canvas");
+    canvas.width = shot.width;
+    canvas.height = shot.height;
+    const context = canvas.getContext("2d");
+    if (context === null) return;
+    context.drawImage(shot, 0, 0);
+    const ratio = window.devicePixelRatio || 1;
+    const style = getComputedStyle(document.documentElement);
+    context.font = `600 ${13 * ratio}px ${style.getPropertyValue("--font-text") || "sans-serif"}`;
+    context.fillStyle = style.getPropertyValue("--text") || "#e7edf3";
+    context.textBaseline = "top";
+    context.fillText([`${symbol} · ${view}`, ...studies.filter((item) => !item.hidden).map(studyTitle)].join("   "), 10 * ratio, 8 * ratio);
+    canvas.toBlob((blob) => {
+      if (blob === null) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${symbol}_${view}.png`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, "image/png");
+  };
 
   const digits = loaded?.digits ?? 5;
   const intraday = view !== "D1";
   const shownIndex = hover ?? (bars.length > 0 ? bars.length - 1 : null);
-  const shownBar = shownIndex === null ? undefined : bars[shownIndex];
-  const value = (series: readonly number[] | null | undefined): string | null => {
-    if (series === null || series === undefined || shownIndex === null) return null;
-    const v = series[shownIndex];
-    return v === undefined || Number.isNaN(v) ? "—" : v.toFixed(digits);
-  };
+  const shownBar = shownIndex === null ? undefined : drawn[shownIndex];
+  const realBar = shownIndex === null ? undefined : bars[shownIndex];
+  const before = shownIndex === null || shownIndex === 0 ? undefined : bars[shownIndex - 1];
+  // Two candles on either side of the hidden holdout set are not neighbours: no change then.
+  const acrossGap = loaded?.hiddenTo != null && before !== undefined && realBar !== undefined && before.time < loaded.hiddenTo && realBar.time >= loaded.hiddenTo;
+  const change = before === undefined || realBar === undefined || acrossGap ? null : (realBar.close / before.close - 1) * 100;
   const groups = [...new Set(symbols.map(group))];
   const strategyNames = [...new Set(runs.map((item) => item.strategy))];
+  const newsHere = shownIndex === null ? [] : (newsByBar.get(shownIndex) ?? []);
+
+  const row = (item: StudyInstance, up: boolean): ReactNode => (
+    <StudyRow
+      key={item.id}
+      instance={item}
+      output={outputs.get(item.id)}
+      index={shownIndex}
+      digits={digits}
+      up={up}
+      onUpdate={(patch) => setStudies((list) => updateStudy(list, item.id, patch))}
+      onRemove={() => setStudies((list) => list.filter((other) => other.id !== item.id))}
+    />
+  );
+  const onPrice = studies.filter((item) => studyDefinition(item.kind).pane === "price");
+  const inPanes = studies.filter((item) => studyDefinition(item.kind).pane === "own");
+  const legends: ReactNode[] = [
+    <>
+      <div className="lg-row lg-head">
+        <strong>{symbol}</strong>
+        <span className="lg-dim">{view}</span>
+        {setup.type === "heikin" && <span className="lg-tag">Хейкен Аши: сглаженные свечи, не цены сделок</span>}
+        {shownBar !== undefined && (
+          <>
+            <span className="lg-dim">{formatServer(shownBar.serverTime, intraday)}</span>
+            {(["open", "high", "low", "close"] as const).map((key) => (
+              <span key={key} className="lg-ohlc">
+                <i>{key[0]?.toUpperCase()}</i>
+                <span className="num">{shownBar[key].toFixed(digits)}</span>
+              </span>
+            ))}
+            {change !== null && (
+              <span className={change >= 0 ? "num ok" : "num bad"}>
+                {change >= 0 ? "+" : "−"}
+                {Math.abs(change).toFixed(2)}%
+              </span>
+            )}
+            <span className="lg-dim">
+              ATR14 <span className="num">{number(shownIndex === null ? undefined : atrValues[shownIndex], digits)}</span>
+            </span>
+          </>
+        )}
+      </div>
+      {onPrice.map((item) => row(item, false))}
+      {inPanes.filter((item) => item.hidden).map((item) => row(item, false))}
+    </>,
+    ...inPanes.filter((item) => !item.hidden).map((item) => row(item, true)),
+  ];
+
+  const toolButton = (name: Exclude<Tool, "none">, icon: "level" | "segment", label: string, title: string): ReactNode => (
+    <button
+      type="button"
+      className={tool === name ? "tv-btn icon on" : "tv-btn icon"}
+      title={title}
+      aria-label={label}
+      aria-pressed={tool === name}
+      onClick={() => setTool(tool === name ? "none" : name)}
+    >
+      <Icon name={icon} />
+    </button>
+  );
 
   return (
     <div className="terminal">
-      <div className="terminal-main">
-        <div className="toolbar terminal-toolbar">
-          <label>
-            Инструмент
-            <select value={symbol} onChange={(event) => setSymbol(event.target.value as SymbolName)}>
-              {symbols.map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-          </label>
-          <div className="segmented" role="group" aria-label="Таймфрейм">
+      <div className={expanded ? "terminal-main expanded" : "terminal-main"}>
+        <div className="tv-bar" role="toolbar" aria-label="Панель графика">
+          <select className="tv-select tv-symbol" aria-label="Инструмент" title="Инструмент" value={symbol} onChange={(event) => setSymbol(event.target.value as SymbolName)}>
+            {symbols.map((item) => (
+              <option key={item}>{item}</option>
+            ))}
+          </select>
+          <span className="tv-sep" />
+          <div className="tv-seg" role="group" aria-label="Таймфрейм">
             {VIEW_TIMEFRAMES.map((item) => {
               const available = (timeframes[symbol] ?? []).includes(fileTimeframe(item));
               return (
                 <button
                   key={item}
                   type="button"
-                  className={item === view ? "active" : undefined}
+                  className={item === view ? "on" : undefined}
+                  aria-pressed={item === view}
                   disabled={!available}
                   title={
                     item === "H4"
@@ -458,140 +619,221 @@ export function ChartWorkspace({
               );
             })}
           </div>
-          <label>
-            С даты
-            <input
-              type="date"
-              value={anchor.date ?? ""}
-              onChange={(event) =>
-                setAnchor((now) => ({ around: null, date: event.target.value === "" ? null : event.target.value, token: now.token + 1 }))
-              }
+          <span className="tv-sep" />
+          <Popover
+            name={`Вид графика: ${CHART_TYPE_TITLES[setup.type]}`}
+            title="Вид графика"
+            button={
+              <>
+                <Icon name={setup.type} />
+                <span className="tv-label">{CHART_TYPE_TITLES[setup.type]}</span>
+                <Icon name="chevron" size={12} />
+              </>
+            }
+          >
+            {(close) => (
+              <div className="tv-list" role="group" aria-label="Вид графика">
+                {CHART_TYPES.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className={item === setup.type ? "tv-item on" : "tv-item"}
+                    aria-pressed={item === setup.type}
+                    onClick={() => {
+                      setSetup((now) => ({ ...now, type: item }));
+                      close();
+                    }}
+                  >
+                    <Icon name={item} />
+                    <span>{CHART_TYPE_TITLES[item]}</span>
+                    {item === setup.type && <Icon name="check" size={14} />}
+                  </button>
+                ))}
+                <p className="tv-foot">Хейкен Аши сглаживает свечи: их цены не те, по которым шла торговля. Индикаторы и сделки всегда считаются по настоящим свечам.</p>
+              </div>
+            )}
+          </Popover>
+          <Popover
+            name={`Индикаторы: на графике ${studies.length}`}
+            title="Индикаторы"
+            panelClass="wide"
+            button={
+              <>
+                <Icon name="indicators" />
+                <span className="tv-label">Индикаторы</span>
+                {studies.length > 0 && <span className="tv-count num">{studies.length}</span>}
+              </>
+            }
+          >
+            <StudyMenu
+              studies={studies}
+              onAdd={(kind) => setStudies((list) => addStudy(list, kind))}
+              onClear={() => setStudies(() => [])}
             />
-          </label>
+          </Popover>
+          <span className="tv-sep" />
+          {toolButton("level", "level", "Горизонтальная линия", "Горизонтальная линия: нажмите и кликните по графику")}
+          {toolButton("segment", "segment", "Отрезок по двум точкам", "Отрезок: нажмите и кликните две точки на графике")}
+          <Popover name={`Убрать линии: нарисовано ${drawings.length}`} title="Убрать линии" buttonClass="tv-btn icon" button={<Icon name="trash" />}>
+            {(close) => (
+              <div className="tv-list">
+                <button type="button" className="tv-item" disabled={drawings.length === 0} onClick={() => setDrawings((list) => list.slice(0, -1))}>
+                  Убрать последнюю линию
+                </button>
+                <button
+                  type="button"
+                  className="tv-item"
+                  disabled={drawings.length === 0}
+                  onClick={() => {
+                    setDrawings(() => []);
+                    close();
+                  }}
+                >
+                  Убрать все линии {symbol}
+                  <span className="tv-count num">{drawings.length}</span>
+                </button>
+                <p className="tv-foot">Линии хранятся в этом браузере, отдельно для каждого инструмента.</p>
+              </div>
+            )}
+          </Popover>
+          <span className="tv-sep" />
+          <select
+            className="tv-select"
+            aria-label="Новости на графике"
+            title="События экономического календаря MT5 по валютам инструмента (у золота и индексов — USD)"
+            value={newsMode}
+            onChange={(event) => setNewsMode(event.target.value as typeof newsMode)}
+          >
+            <option value="none">Новости: нет</option>
+            <option value="HIGH">Новости: важные</option>
+            <option value="MODERATE">Новости: важные и средние</option>
+          </select>
+          <select
+            className="tv-select tv-run"
+            aria-label="Сделки стратегии"
+            title="Показать на графике сделки сохранённого прогона"
+            value={runId}
+            onChange={(event) => {
+              const id = event.target.value;
+              setRunId(id);
+              const chosen = runs.find((item) => item.id === id);
+              if (chosen === undefined) return;
+              const next = guideFor(chosen.strategy);
+              if (next !== undefined) applyGuide(next);
+              else setStudies((list) => withStrategyStudies(list, chosen.strategy));
+            }}
+          >
+            <option value="">Сделки: не показывать</option>
+            {strategyNames.map((name) => (
+              <optgroup key={name} label={guideFor(name)?.title ?? name}>
+                {runs
+                  .filter((item) => item.strategy === name)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.strategy} · {item.dataset} · {item.trades} сд. · {item.id.slice(item.dataset.length + 1, item.dataset.length + 17).replace("_", " ")}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+          <span className="tv-space" />
+          <span className="tv-loading" role="status">
+            {loading ? "Загружаю…" : ""}
+          </span>
+          <input
+            className="tv-select tv-date"
+            type="date"
+            aria-label="Показать с даты"
+            title="Показать свечи с этой даты"
+            value={anchor.date ?? ""}
+            onChange={(event) =>
+              setAnchor((now) => ({ around: null, date: event.target.value === "" ? null : event.target.value, token: now.token + 1 }))
+            }
+          />
           <button
             type="button"
-            className="button secondary small"
+            className="tv-btn icon"
+            title="К последним свечам"
+            aria-label="К последним свечам"
             onClick={() => setAnchor((now) => ({ around: null, date: null, token: now.token + 1 }))}
           >
-            К последним
+            <Icon name="latest" />
           </button>
-          <span className="muted small-text">{loading ? "Загружаю…" : ""}</span>
-        </div>
-
-        <div className="toolbar terminal-toolbar">
-          <span className="toolbar-title">Индикаторы</span>
-          <label className="chip">
-            <input type="checkbox" checked={smaFast} onChange={(event) => setSmaFast(event.target.checked)} />
-            <span className="swatch" style={{ background: SMA_FAST_COLOR }} /> SMA 50
-          </label>
-          <label className="chip">
-            <input type="checkbox" checked={smaSlow} onChange={(event) => setSmaSlow(event.target.checked)} />
-            <span className="swatch" style={{ background: SMA_SLOW_COLOR }} /> SMA 200
-          </label>
-          <label>
-            RSI
-            <select value={rsiPeriod} onChange={(event) => setRsiPeriod(Number(event.target.value))}>
-              <option value={0}>нет</option>
-              <option value={14}>RSI 14</option>
-              <option value={2}>RSI 2</option>
-            </select>
-          </label>
-          <span className="toolbar-title">Уровни</span>
-          <label className="chip" title="Максимум и минимум 20 предыдущих свечей — уровень пробоя для BreakoutRetest и FailedBreakout">
-            <input type="checkbox" checked={showChannel} onChange={(event) => setShowChannel(event.target.checked)} />
-            <span className="swatch" style={{ background: CHANNEL_COLOR }} /> Экстремум 20 свечей
-          </label>
-          <label className="chip" title="Развороты выше (ниже) 10 свечей с каждой стороны — уровни StrongLevelD1 и точки ThreeTouch">
-            <input type="checkbox" checked={showSwings} onChange={(event) => setShowSwings(event.target.checked)} />
-            <span className="swatch split" /> Развороты ±10
-          </label>
-          <label title="События экономического календаря MT5 по валютам инструмента (у золота и индексов — USD)">
-            Новости
-            <select value={newsMode} onChange={(event) => setNewsMode(event.target.value as typeof newsMode)}>
-              <option value="none">не показывать</option>
-              <option value="HIGH">важные</option>
-              <option value="MODERATE">важные и средние</option>
-            </select>
-          </label>
-          <span className="toolbar-title">Линии</span>
+          <span className="tv-sep" />
+          <Popover name="Настройки вида" title="Шкала, сетка, перекрестие" buttonClass="tv-btn icon" end button={<Icon name="sliders" />}>
+            <div className="st-form">
+              <p className="st-title">Шкала цены</p>
+              <div className="tv-seg" role="group" aria-label="Шкала цены">
+                {SCALE_MODES.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className={item === setup.scale ? "on" : undefined}
+                    aria-pressed={item === setup.scale}
+                    onClick={() => setSetup((now) => ({ ...now, scale: item }))}
+                  >
+                    {SCALE_TITLES[item]}
+                  </button>
+                ))}
+              </div>
+              <p className="st-about">
+                Логарифмическая: равные расстояния — равные проценты, а не равные пункты. В процентах: изменение от первой свечи на экране.
+              </p>
+              <label className="st-check">
+                <input type="checkbox" checked={setup.grid} onChange={(event) => setSetup((now) => ({ ...now, grid: event.target.checked }))} />
+                Сетка
+              </label>
+              <label className="st-check">
+                <input type="checkbox" checked={setup.magnet} onChange={(event) => setSetup((now) => ({ ...now, magnet: event.target.checked }))} />
+                Перекрестие прилипает к цене закрытия
+              </label>
+            </div>
+          </Popover>
+          <button type="button" className="tv-btn icon" title="Сохранить картинку графика (PNG)" aria-label="Сохранить картинку графика" onClick={saveImage}>
+            <Icon name="camera" />
+          </button>
           <button
             type="button"
-            className={drawing ? "button small" : "button secondary small"}
-            aria-pressed={drawing}
-            onClick={() => setDrawing(!drawing)}
+            className={expanded ? "tv-btn icon on" : "tv-btn icon"}
+            title={expanded ? "Вернуть обычный размер (Esc)" : "Развернуть график на всё окно"}
+            aria-label="Развернуть график на всё окно"
+            aria-pressed={expanded}
+            onClick={() => setExpanded(!expanded)}
           >
-            {drawing ? "Кликните по графику…" : "＋ Горизонтальная линия"}
-          </button>
-          <button type="button" className="button secondary small" disabled={lines.length === 0} onClick={() => setLines(lines.slice(0, -1))}>
-            Убрать последнюю
-          </button>
-          <button type="button" className="button secondary small" disabled={lines.length === 0} onClick={() => setLines([])}>
-            Убрать все
+            <Icon name={expanded ? "collapse" : "expand"} />
           </button>
         </div>
 
-        <div className="toolbar terminal-toolbar">
-          <label>
-            Сделки стратегии
-            <select
-              value={runId}
-              onChange={(event) => {
-                const id = event.target.value;
-                setRunId(id);
-                const chosen = runs.find((item) => item.id === id);
-                const next = chosen === undefined ? undefined : guideFor(chosen.strategy);
-                if (next !== undefined) applyGuide(next);
-              }}
-            >
-              <option value="">не показывать</option>
-              {strategyNames.map((name) => (
-                <optgroup key={name} label={guideFor(name)?.title ?? name}>
-                  {runs
-                    .filter((item) => item.strategy === name)
-                    .map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.strategy} · {item.dataset} · {item.trades} сд. · {item.id.slice(item.dataset.length + 1, item.dataset.length + 17).replace("_", " ")}
-                      </option>
-                    ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <div className="chart-legend terminal-legend" aria-live="off">
-          <strong>
-            {symbol} · {view}
-          </strong>
-          {shownBar !== undefined && (
-            <>
-              <span>{formatServer(shownBar.serverTime, intraday)}</span>
-              <span>O {shownBar.open.toFixed(digits)}</span>
-              <span>H {shownBar.high.toFixed(digits)}</span>
-              <span>L {shownBar.low.toFixed(digits)}</span>
-              <span>C {shownBar.close.toFixed(digits)}</span>
-              {value(studies.smaFast) !== null && <span style={{ color: SMA_FAST_COLOR }}>SMA50 {value(studies.smaFast)}</span>}
-              {value(studies.smaSlow) !== null && <span style={{ color: SMA_SLOW_COLOR }}>SMA200 {value(studies.smaSlow)}</span>}
-              {studies.rsi !== null && shownIndex !== null && (
-                <span>
-                  RSI{studies.rsi.period} {Number.isNaN(studies.rsi.values[shownIndex] ?? Number.NaN) ? "—" : (studies.rsi.values[shownIndex] as number).toFixed(1)}
-                </span>
-              )}
-              {studies.channel !== null && shownIndex !== null && studies.channel[shownIndex] != null && (
-                <span style={{ color: CHANNEL_COLOR }}>
-                  20 свечей: {studies.channel[shownIndex]?.high.toFixed(digits)} / {studies.channel[shownIndex]?.low.toFixed(digits)}
-                </span>
-              )}
-              <span className="muted">ATR14 {value(atrValues)}</span>
-            </>
-          )}
-        </div>
-        {shownIndex !== null && (newsByBar.get(shownIndex) ?? []).length > 0 && (
+        {error !== null && <div className="card error">{error}</div>}
+        <ProChart
+          ref={chartApi}
+          bars={bars}
+          drawn={drawn}
+          dataKey={loaded?.key ?? ""}
+          digits={digits}
+          intraday={intraday}
+          type={setup.type}
+          scale={setup.scale}
+          grid={setup.grid}
+          magnet={setup.magnet}
+          plots={plots}
+          trades={trades}
+          orders={orders}
+          news={news}
+          drawings={drawings}
+          tool={tool}
+          focus={focus}
+          legends={legends}
+          onDraw={onDraw}
+          onHover={setHover}
+          onEdge={onEdge}
+        />
+        {newsHere.length > 0 && (
           <ul className="news-legend">
-            {(newsByBar.get(shownIndex) ?? []).map((item) => (
+            {newsHere.map((item) => (
               <li key={`${item.time}-${item.code}-${item.currency}`}>
                 <span className="news-dot" style={{ background: NEWS_COLORS[item.importance] }} />
-                <strong>{item.currency}</strong> {formatServer(item.time + ((shownBar?.serverTime ?? 0) - (shownBar?.time ?? 0)), true).slice(11)} {item.name}
+                <strong>{item.currency}</strong> {formatServer(item.time + ((realBar?.serverTime ?? 0) - (realBar?.time ?? 0)), true).slice(11)} {item.name}
                 {": "}
                 факт {newsValue(item, item.actual)}, прогноз {newsValue(item, item.forecast)}, пред. {newsValue(item, item.previous)}
               </li>
@@ -599,38 +841,17 @@ export function ChartWorkspace({
           </ul>
         )}
         {newsMode !== "none" && newsProblem !== null && <p className="note bad small-text">Новостей нет: {newsProblem}.</p>}
-
-        {error !== null && <div className="card error">{error}</div>}
-        <ProChart
-          bars={bars}
-          dataKey={loaded?.key ?? ""}
-          digits={digits}
-          intraday={intraday}
-          studies={studies}
-          trades={trades}
-          orders={orders}
-          news={news}
-          lines={lines}
-          drawing={drawing}
-          focus={focus}
-          onAddLine={(price) => {
-            addLine(price);
-            setDrawing(false);
-          }}
-          onHover={setHover}
-          onEdge={onEdge}
-        />
-        <p className="muted small-text">
+        <p className="muted small-text chart-note">
           Время на оси — сервера брокера ({brokerTimeZone}), как в MT5. Цены — Bid. Тяните график влево — подгрузится более ранняя
-          история. Колёсико — масштаб.
+          история. Колёсико — масштаб. Границу между панелями можно тянуть мышью.
           {loaded?.hiddenFrom != null &&
             (loaded.hiddenTo != null
-              ? ` Свечи с ${serverClock(loaded.hiddenFrom, brokerTimeZone, false)} до ${serverClock(loaded.hiddenTo, brokerTimeZone, false)} не показываются: это набор holdout, его не смотрим до финальной проверки.`
+              ? ` Свечи с ${serverClock(loaded.hiddenFrom, brokerTimeZone, false)} до ${serverClock(loaded.hiddenTo, brokerTimeZone, false)} не показываются: это набор holdout, его не смотрим до финальной проверки. Индикаторы после этого разрыва считаются заново, поэтому длинной средней там может ещё не хватать свечей.`
               : ` Свечи с ${serverClock(loaded.hiddenFrom, brokerTimeZone, false)} не показываются: это набор holdout, его не смотрим до финальной проверки.`)}
           {loaded?.liveTo != null &&
             ` После него — свечи из MetaTrader, последняя закрытая открылась ${serverClock(loaded.liveTo, brokerTimeZone, loaded.timeframe !== "D1")}; новые появятся после обновления страницы.`}
           {trades.length > 0 &&
-            " Сделки: стрелка — вход, кружок — выход, красный и зелёный пунктир — стоп и тейк, синие точки — уровень сделки, серые квадраты — моменты, которые назвала стратегия."}
+            " Сделки: стрелка — вход, кружок — выход, красный и зелёный пунктир — стоп и тейк, линия из точек — уровень сделки, серые квадраты — моменты, которые назвала стратегия."}
           {orders.length > 0 && " Серая линия с квадратом на конце — ордер, который снят без сделки."}
         </p>
 
@@ -676,162 +897,210 @@ export function ChartWorkspace({
   );
 }
 
-const EXIT_LABELS: Record<ChartTrade["exitReason"], string> = {
-  stop: "стоп",
-  take: "тейк",
-  strategy: "правило",
-  "end-of-data": "конец данных",
-  breakeven: "безубыток",
-};
+const GROUP_ORDER: readonly StudyGroup[] = ["averages", "channels", "trend", "oscillators", "strength", "levels"];
 
-function formatInZone(seconds: number, zone: string): string {
-  return new Intl.DateTimeFormat("ru-RU", {
-    timeZone: zone,
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(new Date(seconds * 1000));
-}
-
-function RunPanel({
-  run,
-  guide,
-  trades,
-  symbol,
-  digits,
-  brokerTimeZone,
-  onFocus,
-}: {
-  run: RunResponse;
-  guide: StrategyGuide | undefined;
-  trades: readonly ChartTrade[];
-  symbol: string;
-  digits: number;
-  brokerTimeZone: string;
-  onFocus: (time: number) => void;
-}) {
-  return (
-    <section className="run-panel">
-      <h2>
-        {guide?.title ?? run.summary.strategy} <span className="muted">({run.summary.strategy}, набор {run.summary.dataset})</span>
-      </h2>
-      {guide !== undefined && (
-        <div className="card guide-card">
-          <p>{guide.idea}</p>
-          <ol>
-            {guide.rules.map((rule) => (
-              <li key={rule}>{rule}</li>
-            ))}
-          </ol>
-          <p className="muted">{guide.result}</p>
-        </div>
-      )}
-      <h3>
-        Сделки по {symbol}: {trades.length}
-      </h3>
-      {trades.length === 0 ? (
-        <p className="muted">По этому инструменту сделок в прогоне нет — выберите другой справа.</p>
-      ) : (
-        <div className="card table-wrap trades-wrap">
-          <table className="trades">
-            <thead>
-              <tr>
-                <th>№</th>
-                <th>Напр.</th>
-                <th>Вход (сервер)</th>
-                <th>Цена входа</th>
-                <th>Стоп</th>
-                <th>Тейк</th>
-                <th>Выход (сервер)</th>
-                <th>Цена выхода</th>
-                <th>Как</th>
-                <th>R</th>
-                <th>Почему вошла</th>
-                <th>Показать</th>
-              </tr>
-            </thead>
-            <tbody>
-              {trades.map((trade) => (
-                <tr key={trade.n}>
-                  <td>{trade.n}</td>
-                  <td>{trade.direction}</td>
-                  <td>{formatInZone(trade.entryTime, brokerTimeZone)}</td>
-                  <td>{trade.entryPrice.toFixed(digits)}</td>
-                  <td>{trade.stopLoss.toFixed(digits)}</td>
-                  <td>{trade.takeProfit === null ? "—" : trade.takeProfit.toFixed(digits)}</td>
-                  <td>{formatInZone(trade.exitTime, brokerTimeZone)}</td>
-                  <td>{trade.exitPrice.toFixed(digits)}</td>
-                  <td>{EXIT_LABELS[trade.exitReason]}</td>
-                  <td className={trade.netPnlUsd >= 0 ? "ok" : "bad"}>
-                    {trade.rMultiple >= 0 ? "+" : ""}
-                    {trade.rMultiple.toFixed(2)}
-                  </td>
-                  <td className="reason-cell">{trade.reason}</td>
-                  <td className="nowrap">
-                    <button type="button" className="button secondary small" onClick={() => onFocus(trade.entryTime)}>
-                      Вход
-                    </button>{" "}
-                    <button type="button" className="button secondary small" onClick={() => onFocus(trade.exitTime)}>
-                      Выход
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
+/** The list an indicator is added from: searched by name, grouped by what the indicators are for. */
+function StudyMenu({ studies, onAdd, onClear }: { studies: readonly StudyInstance[]; onAdd: (kind: StudyKind) => void; onClear: () => void }) {
+  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  // The cursor goes to the search once the panel stands where it will stay: a field
+  // that takes it earlier makes a phone scroll sideways to where the panel was.
+  useEffect(() => {
+    search.current?.focus();
+  }, []);
+  const wanted = query.trim().toLowerCase();
+  const found = STUDIES.filter(
+    (definition) => wanted === "" || `${definition.short} ${definition.name} ${definition.about}`.toLowerCase().includes(wanted),
   );
-}
-
-function LevelsGuide({ runs, onShow }: { runs: readonly RunSummary[]; onShow: (guide: StrategyGuide) => void }) {
-  const levelGuides = GUIDES.filter((guide) => guide.levels);
+  /** Set when the chart holds as many indicators as it can. */
+  const full = addProblem(studies, "sma");
   return (
-    <section className="run-panel">
-      <h2>Как наши стратегии работают от уровней</h2>
-      <dl className="concepts card">
-        <dt>Уровень поддержки и сопротивления</dt>
-        <dd>
-          Цена, от которой рынок уже разворачивался. У нас два вида: экстремум 20 свечей (самый высокий максимум и самый низкий
-          минимум за 20 предыдущих свечей — включите «Экстремум 20 свечей») и разворот ±10 (свеча, чей максимум выше 10 свечей слева и
-          справа, — включите «Развороты ±10»). Над ценой — сопротивление, под ценой — поддержка.
-        </dd>
-        <dt>Пробой</dt>
-        <dd>Свеча закрылась за уровнем, а не просто проколола его тенью. У нас — дальше чем на 0,1 ATR.</dd>
-        <dt>Откат (ретест)</dt>
-        <dd>
-          После пробоя цена возвращается к уровню, касается его и закрывается по сторону пробоя: бывшее сопротивление стало поддержкой.
-          На откате входят стратегии «пробой с откатом».
-        </dd>
-        <dt>Ложный пробой</dt>
-        <dd>После пробоя свеча быстро закрылась обратно за уровень. На этом входит FailedBreakoutV1 — в обратную сторону.</dd>
-        <dt>ATR</dt>
-        <dd>Средний размер свечи за 14 свечей; его значение видно в строке над графиком.</dd>
-      </dl>
-      <p className="muted">
-        Ни одна из этих стратегий не прошла проверку: на истории 2015–2021 годов ни пробой, ни откат, ни ложный пробой не дали
-        преимущества после издержек. График нужен, чтобы понять, как они входили, а не чтобы подобрать правила «на глаз».
-      </p>
-      <div className="guide-grid">
-        {levelGuides.map((guide) => {
-          const has = runs.some((item) => item.strategy === guide.name);
+    <div className="study-menu">
+      <input
+        className="study-search"
+        type="search"
+        placeholder="Найти индикатор"
+        aria-label="Найти индикатор"
+        ref={search}
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <div className="study-list">
+        {found.length === 0 && <p className="tv-foot">Такого индикатора в списке нет.</p>}
+        {GROUP_ORDER.map((name) => {
+          const items = found.filter((definition) => definition.group === name);
+          if (items.length === 0) return null;
           return (
-            <article key={guide.name} className="card guide-card">
-              <h3>{guide.title}</h3>
-              <p className="muted small-text">{guide.name}</p>
-              <p>{guide.idea}</p>
-              <p className="small-text">{guide.result}</p>
-              <button type="button" className="button small" disabled={!has || guide.name === "RectangleV1"} onClick={() => onShow(guide)}>
-                Показать на графике
-              </button>
-            </article>
+            <section key={name}>
+              <h3 className="study-group">{GROUP_TITLES[name]}</h3>
+              {items.map((definition) => {
+                const count = studies.filter((item) => item.kind === definition.kind).length;
+                const problem = addProblem(studies, definition.kind);
+                return (
+                  <button
+                    key={definition.kind}
+                    type="button"
+                    className="study-item"
+                    disabled={problem !== null}
+                    title={problem ?? undefined}
+                    onClick={() => onAdd(definition.kind)}
+                  >
+                    <span className="study-name">
+                      {definition.name}
+                      <span className="study-short">{definition.short}</span>
+                      {count > 0 && <span className="tv-count num">на графике: {count}</span>}
+                    </span>
+                    <span className="study-about">{definition.about}</span>
+                    <span className="study-add">
+                      <Icon name="plus" size={16} />
+                    </span>
+                  </button>
+                );
+              })}
+            </section>
           );
         })}
       </div>
-    </section>
+      <div className="study-foot">
+        {full !== null && <p className="warn">{full}</p>}
+        <p>
+          Индикаторы помогают читать график; настройки и цвет — в значке рядом с названием на графике. Объёмных индикаторов (Volume,
+          OBV, VWAP) нет: график пока не получает объём.
+        </p>
+        {studies.length > 0 && (
+          <button type="button" className="button secondary small" onClick={onClear}>
+            Убрать все индикаторы
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** One indicator in the corner of its pane: the name, the values under the pointer and the buttons to hide, set up and remove it. */
+function StudyRow({
+  instance,
+  output,
+  index,
+  digits,
+  up,
+  onUpdate,
+  onRemove,
+}: {
+  instance: StudyInstance;
+  /** What it draws; absent while it is hidden. */
+  output: StudyOutput | undefined;
+  index: number | null;
+  digits: number;
+  /** The settings open upward: the pane is low. */
+  up: boolean;
+  onUpdate: (patch: { params?: Record<string, number>; color?: string; hidden?: boolean }) => void;
+  onRemove: () => void;
+}) {
+  const definition = studyDefinition(instance.kind);
+  const title = studyTitle(instance);
+  const places = output?.decimals ?? digits;
+  return (
+    <div className={instance.hidden ? "lg-row lg-study off" : "lg-row lg-study"}>
+      <span className="lg-name" title={definition.name}>
+        {title}
+      </span>
+      {output?.legend.map((item) => (
+        <span key={item.label} className="lg-value" title={item.label}>
+          <i className={item.color === SPLIT_COLOR ? "lg-swatch split" : "lg-swatch"} style={item.color === SPLIT_COLOR ? undefined : { background: item.color }} />
+          {item.values.length > 0 && <span className="num">{number(index === null ? undefined : item.values[index], places)}</span>}
+        </span>
+      ))}
+      <span className="lg-tools">
+        <button
+          type="button"
+          className="lg-btn"
+          title={instance.hidden ? "Показать" : "Скрыть"}
+          aria-label={`${instance.hidden ? "Показать" : "Скрыть"} ${title}`}
+          onClick={() => onUpdate({ hidden: !instance.hidden })}
+        >
+          <Icon name={instance.hidden ? "eyeOff" : "eye"} size={15} />
+        </button>
+        <Popover name={`Настройки: ${title}`} title="Настройки" buttonClass="lg-btn" panelClass="form" up={up} button={<Icon name="sliders" size={15} />}>
+          {(close) => (
+            <div className="st-form">
+              <p className="st-title">{definition.name}</p>
+              <p className="st-about">{definition.about}</p>
+              {definition.params.map((spec) => (
+                <ParamField key={spec.key} spec={spec} value={instance.params[spec.key] as number} onCommit={(value) => onUpdate({ params: { [spec.key]: value } })} />
+              ))}
+              {definition.colored && (
+                <div className="st-colors" role="group" aria-label="Цвет линии">
+                  <span>Цвет</span>
+                  {STUDY_COLORS.map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      className={color === instance.color ? "st-color on" : "st-color"}
+                      style={{ background: color }}
+                      title={STUDY_COLOR_NAMES[color]}
+                      aria-label={STUDY_COLOR_NAMES[color]}
+                      aria-pressed={color === instance.color}
+                      onClick={() => onUpdate({ color })}
+                    />
+                  ))}
+                </div>
+              )}
+              <div className="st-actions">
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={() => onUpdate({ params: Object.fromEntries(definition.params.map((spec) => [spec.key, spec.value])) })}
+                >
+                  Как было
+                </button>
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={() => {
+                    close();
+                    onRemove();
+                  }}
+                >
+                  Убрать
+                </button>
+              </div>
+            </div>
+          )}
+        </Popover>
+        <button type="button" className="lg-btn" title="Убрать" aria-label={`Убрать ${title}`} onClick={onRemove}>
+          <Icon name="close" size={15} />
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/** A number of an indicator's settings. What is typed is taken as soon as it is a number inside the limits. */
+function ParamField({ spec, value, onCommit }: { spec: StudyParam; value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  return (
+    <label className="st-field">
+      <span>{spec.label}</span>
+      <input
+        type="number"
+        inputMode="decimal"
+        min={spec.min}
+        max={spec.max}
+        step={spec.step}
+        value={draft}
+        onChange={(event) => {
+          const text = event.target.value;
+          setDraft(text);
+          const parsed = Number(text);
+          if (text.trim() !== "" && Number.isFinite(parsed) && parsed >= spec.min && parsed <= spec.max) onCommit(parsed);
+        }}
+        onBlur={() => setDraft(String(value))}
+      />
+      <span className="st-range num">
+        {spec.min}–{spec.max}
+      </span>
+    </label>
   );
 }
