@@ -11,6 +11,10 @@ import {
   measureFacts,
   pointCount,
   positionFacts,
+  positionMoney,
+  DRAW_WIDTH_PX,
+  type Contract,
+  type RiskAccount,
   shapeOf,
   timeToLogical,
   type DrawKind,
@@ -63,6 +67,8 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
   private draft: Draft | null = null;
   private hidden = false;
   private digits = 5;
+  /** What one lot of the shown instrument is and the account the positions count money for; null when unknown. */
+  private money: { contract: Contract; account: RiskAccount } | null = null;
   private size = { width: 0, height: 0 };
   /** Frames of the text notes as last drawn, for picking them. */
   private boxes = new Map<string, { x: number; y: number; width: number; height: number }>();
@@ -123,7 +129,14 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     this.redraw();
   }
 
-  setState(state: { drawings: readonly Drawing[]; selected: string | null; hidden: boolean; digits: number }): void {
+  setState(state: {
+    drawings: readonly Drawing[];
+    selected: string | null;
+    hidden: boolean;
+    digits: number;
+    money: { contract: Contract; account: RiskAccount } | null;
+  }): void {
+    this.money = state.money;
     this.drawings = state.drawings;
     this.selected = state.selected;
     this.hidden = state.hidden;
@@ -226,7 +239,7 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
         const points = [...draft.points, draft.pointer];
         // Before the last click the figure is drawn with the pointer in place of the points still to come.
         while (points.length < pointCount(draft.kind)) points.push(draft.pointer);
-        this.paint(context, { id: "draft", kind: draft.kind, points, color: "var(--accent)", text: draft.kind === "text" ? "…" : "", label: "" }, true, true);
+        this.paint(context, { id: "draft", kind: draft.kind, points, color: "var(--accent)", text: draft.kind === "text" ? "…" : "", label: "", width: 1 }, true, true);
       }
     });
   }
@@ -240,7 +253,7 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     context.lineCap = "round";
     context.strokeStyle = color;
     context.fillStyle = color;
-    context.lineWidth = selected ? 2 : 1.5;
+    context.lineWidth = DRAW_WIDTH_PX[drawing.width] + (selected ? 0.5 : 0);
 
     const position = drawing.kind === "long" || drawing.kind === "short";
     if (position) this.paintZones(context, drawing, points);
@@ -365,10 +378,21 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     // The take's tag sits outside the box, away from the entry; the stop's too.
     const takeAbove = takeLine[0].y <= entryLine[0].y;
     const stopAbove = stopLine[0].y < entryLine[0].y;
-    tag(takeLine, `Тейк ${facts.take.toFixed(this.digits)}${percent(facts.take)}`, "var(--good)", takeAbove);
-    tag(stopLine, `Стоп ${facts.stop.toFixed(this.digits)}${percent(facts.stop)}`, "var(--danger)", stopAbove);
-    const ratio = facts.sound && facts.ratio !== null ? `риск : прибыль = 1 : ${facts.ratio.toFixed(2)}` : "стоп или тейк не с той стороны";
-    tag(entryLine, `${drawing.kind === "short" ? "Продажа" : "Покупка"} ${facts.entry.toFixed(this.digits)} · ${ratio}`, facts.sound ? drawing.color : "var(--danger)", !takeAbove);
+    const kind = drawing.kind === "short" ? "short" : "long";
+    const money = this.money === null ? null : positionMoney(kind, drawing.points, this.money.contract, this.money.account);
+    const usd = (value: number): string => `${value.toLocaleString("ru-RU", { maximumFractionDigits: value < 100 ? 2 : 0 })} USD`;
+    const sized = money !== null && money.lots > 0;
+    tag(takeLine, `Тейк ${facts.take.toFixed(this.digits)}${percent(facts.take)}${sized ? ` · +${usd(money.profitAtTake)}` : ""}`, "var(--good)", takeAbove);
+    tag(stopLine, `Стоп ${facts.stop.toFixed(this.digits)}${percent(facts.stop)}${sized ? ` · −${usd(money.lossAtStop)}` : ""}`, "var(--danger)", stopAbove);
+    const parts = [`${kind === "short" ? "Продажа" : "Покупка"} ${facts.entry.toFixed(this.digits)}`];
+    if (!facts.sound || facts.ratio === null) parts.push("стоп или тейк не с той стороны");
+    else {
+      if (money !== null && money.lots > 0) parts.push(`лот ${money.lots.toFixed(money.lotDigits)} (риск ${this.money?.account.riskPct}% = ${usd(money.allowed)})`);
+      if (money !== null && money.lots === 0) parts.push(`даже 0.01 лота теряет ${usd(money.minLotLoss)}, больше ${usd(money.allowed)}`);
+      parts.push(`риск : прибыль = 1 : ${facts.ratio.toFixed(2)}`);
+    }
+    const warn = !facts.sound || (money !== null && money.lots === 0);
+    tag(entryLine, parts.join(" · "), warn ? "var(--danger)" : drawing.color, !takeAbove);
   }
 
   /** The name of a line or figure, over its first line, in its colour. */

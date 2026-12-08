@@ -41,13 +41,19 @@ import {
   DRAW_TOOLS,
   drawTool,
   cleanLabel,
+  DRAW_WIDTH_NAMES,
+  DRAW_WIDTH_PX,
+  DRAW_WIDTHS,
   MAX_DRAWINGS,
   MAX_LABEL,
   parseDrawings,
   type DrawGroup,
   type DrawKind,
+  type Contract,
   type Drawing,
+  type RiskAccount,
 } from "../_lib/chart-drawings";
+import { saveRisk, useRisk } from "../_lib/risk-store";
 import { Icon, type IconName } from "./icons";
 import { Popover } from "./popover";
 import { NEWS_COLORS, ProChart, type Focus, type ProChartHandle, type Tool } from "./pro-chart";
@@ -168,6 +174,8 @@ export function ChartWorkspace({
   timeframes,
   brokerTimeZone,
   online = null,
+  contracts,
+  riskDefaults,
 }: {
   symbols: readonly SymbolName[];
   /** File timeframes present per symbol, M1 and M5 included when exported. */
@@ -178,6 +186,10 @@ export function ChartWorkspace({
    * There are no saved runs there: the trades stay home. News since TZ 17.61.
    */
   online?: { readonly pushedAt: number; readonly maxBars: number } | null;
+  /** What one lot of each instrument is, for the money of long and short positions (TZ 17.62); absent ones get no money. */
+  contracts: Readonly<Record<string, Contract>>;
+  /** The deposit and risk used until the person types their own (shared with the "Signals" page). */
+  riskDefaults: RiskAccount;
 }) {
   const [symbol, setSymbol] = useState<SymbolName>(symbols.includes("EURUSD") ? "EURUSD" : (symbols[0] as SymbolName));
   const [view, setView] = useState<ViewTimeframe>("H1");
@@ -559,6 +571,12 @@ export function ChartWorkspace({
   };
 
   const drawings = useMemo(() => allDrawings[symbol] ?? [], [allDrawings, symbol]);
+  const risk = useRisk({ deposit: riskDefaults.deposit, riskPct: riskDefaults.riskPct, currency: "USD" });
+  const contract = contracts[symbol] ?? null;
+  const money = useMemo(
+    () => (contract === null ? null : { contract, account: { deposit: risk.deposit, riskPct: risk.riskPct } }),
+    [contract, risk.deposit, risk.riskPct],
+  );
   const setDrawings = (change: (list: readonly Drawing[]) => readonly Drawing[]): void => editDrawings(symbol, change);
   const onDraw = useCallback(
     (drawing: Drawing) => {
@@ -1038,6 +1056,7 @@ export function ChartWorkspace({
           tool={tool}
           focus={focus}
           legends={legends}
+          money={money}
           onDraw={onDraw}
           onChange={onChangeDrawing}
           onSelect={setSelected}
@@ -1071,6 +1090,40 @@ export function ChartWorkspace({
                     if (label !== chosen.label) onChangeDrawing({ ...chosen, label });
                   }}
                 />
+              )}
+              {(chosen.kind === "long" || chosen.kind === "short") && (
+                <span className="draw-risk" role="group" aria-label="Депозит и риск для лота">
+                  <NumberField
+                    label="Депозит, USD"
+                    value={risk.deposit}
+                    onCommit={(deposit) => saveRisk({ ...risk.own, deposit })}
+                    width={78}
+                  />
+                  <NumberField
+                    label="Риск, %"
+                    value={risk.riskPct}
+                    max={100}
+                    onCommit={(riskPct) => saveRisk({ ...risk.own, riskPct })}
+                    width={48}
+                  />
+                </span>
+              )}
+              {chosen.kind !== "text" && (
+                <span className="draw-widths" role="group" aria-label="Толщина">
+                  {DRAW_WIDTHS.map((width) => (
+                    <button
+                      key={width}
+                      type="button"
+                      className={width === chosen.width ? "draw-width on" : "draw-width"}
+                      title={`Линия ${DRAW_WIDTH_NAMES[width]}`}
+                      aria-label={`Линия ${DRAW_WIDTH_NAMES[width]}`}
+                      aria-pressed={width === chosen.width}
+                      onClick={() => onChangeDrawing({ ...chosen, width })}
+                    >
+                      <span style={{ height: DRAW_WIDTH_PX[width] }} />
+                    </button>
+                  ))}
+                </span>
               )}
               <span className="draw-colors" role="group" aria-label="Цвет">
                 {DRAW_COLORS.map((color) => (
@@ -1394,6 +1447,40 @@ function ParamField({ spec, value, onCommit }: { spec: StudyParam; value: number
       <span className="st-range num">
         {spec.min}–{spec.max}
       </span>
+    </label>
+  );
+}
+
+/** A small number field that saves on Enter or when left; a wrong number goes back to the value in use. */
+function NumberField(props: { label: string; value: number; max?: number; width: number; onCommit: (value: number) => void }) {
+  const { label, value, max, width, onCommit } = props;
+  const commit = (text: string): boolean => {
+    const typed = Number(text.replace(",", "."));
+    if (text.trim() === "" || !Number.isFinite(typed) || typed <= 0 || (max !== undefined && typed > max)) return false;
+    if (typed !== value) onCommit(typed);
+    return true;
+  };
+  return (
+    <label className="draw-number" title={`${label}: общий со страницей «Сигналы», хранится в этом браузере`}>
+      <span>{label}</span>
+      <input
+        key={value}
+        type="text"
+        inputMode="decimal"
+        defaultValue={String(value)}
+        aria-label={label}
+        style={{ width }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+          if (event.key === "Escape") {
+            event.currentTarget.value = String(value);
+            event.currentTarget.blur();
+          }
+        }}
+        onBlur={(event) => {
+          if (!commit(event.currentTarget.value)) event.currentTarget.value = String(value);
+        }}
+      />
     </label>
   );
 }

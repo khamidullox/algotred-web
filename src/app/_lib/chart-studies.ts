@@ -142,8 +142,13 @@ export interface StudyOutput {
   readonly decimals: number | null;
   readonly swings: readonly SwingLevel[] | null;
   /** Swing labels and breaks of the market structure study; null for every other one. */
-  readonly structure: MarketStructure | null;
+  readonly structure: StructureView | null;
   readonly legend: readonly StudyLegendItem[];
+}
+
+/** The market structure and where its swing labels stand: on the swing itself or on the bar that confirmed it. */
+export interface StructureView extends MarketStructure {
+  readonly labelAt: "event" | "confirmed";
 }
 
 type Drawn = Pick<StudyOutput, "lines" | "legend"> & Partial<Pick<StudyOutput, "histogram" | "guides" | "decimals" | "swings" | "structure">>;
@@ -627,15 +632,29 @@ export const STUDIES: readonly StudyDefinition[] = [
     short: "Структура",
     name: "Структура рынка (HH, HL, BOS, CHoCH)",
     about:
-      "Развороты ±N свечей с подписями: HH — максимум выше прошлого максимума, LH — ниже; HL — минимум выше прошлого минимума, LL — ниже. BOS — закрытие за последним непробитым разворотом в сторону прошлого пробоя, CHoCH — против неё. Подпись появляется только через N свечей после разворота, пробой — на закрытии свечи. Это описание графика, не сигнал: вход по слому структуры проверен в ТЗ 17.25 на 14 753 сделках — около нуля до издержек и минус после них; пробой уровня, ретест и ложный пробой тоже проверены без преимущества.",
+      "Развороты ±N свечей с подписями: максимум строго выше N свечей слева и справа (минимум — строго ниже); при равных соседях разворота нет. HH — максимум выше прошлого максимума, LH — ниже или равен; HL — минимум выше прошлого минимума или равен, LL — ниже. У первого разворота каждой стороны подписи нет: сравнить не с чем. BOS — закрытие свечи за последним непробитым разворотом в сторону прошлого пробоя (или первый пробой), CHoCH — против неё; касание тенью без закрытия — не пробой. Разворот становится известен только на закрытии N-й свечи после него: по умолчанию подпись стоит на этой свече, в настройке её можно перенести на сам разворот. Пробой отмечается на свече, чьё закрытие его дало. Задним числом ничего не перерисовывается. Это описание графика, не сигнал: вход по слому структуры проверен в ТЗ 17.25 на 14 753 сделках — около нуля до издержек и минус после них; пробой уровня, ретест и ложный пробой тоже проверены без преимущества.",
     group: "levels",
     pane: "price",
-    params: [param("wings", "Свечей с каждой стороны", 2, 50, 1, 5)],
+    params: [
+      param("wings", "Свечей с каждой стороны", 2, 50, 1, 5),
+      {
+        key: "labelAt",
+        label: "Подпись разворота",
+        min: 0,
+        max: 1,
+        step: 1,
+        value: 1,
+        choices: [
+          { value: 1, label: "где он стал известен" },
+          { value: 0, label: "на самом развороте" },
+        ],
+      },
+    ],
     colored: false,
     title: (params) => `Структура ±${of(params, "wings")}`,
     draw: (params, bars) => ({
       lines: [],
-      structure: marketStructure(bars, of(params, "wings")),
+      structure: { ...marketStructure(bars, of(params, "wings")), labelAt: of(params, "labelAt") === 0 ? "event" : "confirmed" },
       legend: [{ label: "пробои вверх и вниз", color: SPLIT_COLOR, values: [] }],
     }),
   },
@@ -839,6 +858,7 @@ export function buildStudy(instance: StudyInstance, bars: readonly ChartBar[], r
       first.structure == null
         ? null
         : {
+            labelAt: first.structure.labelAt,
             swings: [
               ...first.structure.swings,
               ...(second?.structure?.swings ?? []).map((swing) => ({ ...swing, index: swing.index + restart, knownIndex: swing.knownIndex + restart })),

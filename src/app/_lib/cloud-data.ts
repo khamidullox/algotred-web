@@ -34,8 +34,13 @@ export interface CloudCandles {
   readonly symbols: readonly {
     readonly symbol: string;
     readonly digits: number;
+    /** One lot of the instrument from the config, for the money of positions on the chart (TZ 17.62). Absent in files sent before. */
+    readonly contractSize?: number;
+    readonly usdSide?: "quote" | "base";
     readonly series: Partial<Record<AnyTimeframe, readonly CloudRow[]>>;
   }[];
+  /** The config's deposit and risk per trade: the chart's positions use them until the person types their own (TZ 17.62). */
+  readonly account?: { readonly deposit: number; readonly riskPct: number };
   /**
    * Important and medium news with an exact time after the hidden set, for
    * the currencies of the instruments, oldest first (TZ 17.61). Time in UTC
@@ -98,6 +103,8 @@ export function parseCloudCandles(text: string): CloudCandles | null {
     if (!isObject(item) || typeof item.symbol !== "string" || !/^[A-Za-z0-9]{1,16}$/.test(item.symbol) || !finite(item.digits) || !isObject(item.series)) {
       return null;
     }
+    if (item.contractSize !== undefined && !(finite(item.contractSize) && (item.contractSize as number) > 0)) return null;
+    if (item.usdSide !== undefined && item.usdSide !== "quote" && item.usdSide !== "base") return null;
     for (const [timeframe, rows] of Object.entries(item.series)) {
       if (!CLOUD_TIMEFRAMES.includes(timeframe as AnyTimeframe) || !Array.isArray(rows) || !rows.every(isRow)) return null;
       // Nothing from the hidden set, and the candles in order.
@@ -107,6 +114,10 @@ export function parseCloudCandles(text: string): CloudCandles | null {
         last = row[0];
       }
     }
+  }
+  if (raw.account !== undefined) {
+    const account = raw.account;
+    if (!isObject(account) || !finite(account.deposit) || !finite(account.riskPct) || (account.deposit as number) <= 0 || (account.riskPct as number) <= 0) return null;
   }
   if (raw.news !== undefined) {
     if (!Array.isArray(raw.news) || !raw.news.every((item) => isNews(item, raw.hiddenTo as number))) return null;
@@ -143,7 +154,13 @@ export function parseCloudReports(text: string): CloudReports | null {
  */
 export function candlesFingerprint(candles: CloudCandles): string {
   return JSON.stringify([
-    candles.symbols.map((item) => [item.symbol, CLOUD_TIMEFRAMES.map((timeframe) => item.series[timeframe]?.at(-1)?.[0] ?? null)]),
+    candles.symbols.map((item) => [
+      item.symbol,
+      CLOUD_TIMEFRAMES.map((timeframe) => item.series[timeframe]?.at(-1)?.[0] ?? null),
+      item.contractSize ?? null,
+      item.usdSide ?? null,
+    ]),
+    candles.account ?? null,
     (candles.news ?? []).map((item) => [item.time, item.currency, item.code, item.actual, item.forecast]),
   ]);
 }

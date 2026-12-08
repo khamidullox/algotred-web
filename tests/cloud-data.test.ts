@@ -106,6 +106,18 @@ describe("the formats", () => {
     expect(parse({ ...candles(), news: "none" })).toBeNull();
   });
 
+  it("takes the contracts and the account for the positions, and refuses strange ones (TZ 17.62)", () => {
+    const parse = (value: unknown) => parseCloudCandles(JSON.stringify(value));
+    const base = candles();
+    const symbol = base.symbols[0] as CloudCandles["symbols"][number];
+    const good = { ...base, symbols: [{ ...symbol, contractSize: 100000, usdSide: "quote" as const }], account: { deposit: 10000, riskPct: 0.5 } };
+    expect(parse(good)).toEqual(good);
+    expect(parse({ ...base, symbols: [{ ...symbol, contractSize: -1 }] })).toBeNull();
+    expect(parse({ ...base, symbols: [{ ...symbol, usdSide: "middle" }] })).toBeNull();
+    expect(parse({ ...base, account: { deposit: 0, riskPct: 0.5 } })).toBeNull();
+    expect(candlesFingerprint(good)).not.toBe(candlesFingerprint(base));
+  });
+
   it("reads good reports back and refuses a strange run id", () => {
     expect(parseCloudReports(JSON.stringify(reports))).toEqual(reports);
     const strange = { ...reports, items: [{ ...reports.items[0], summary: { ...reports.items[0]?.summary, id: "../../etc" } }] };

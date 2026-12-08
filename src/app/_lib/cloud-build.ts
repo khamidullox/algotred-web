@@ -34,7 +34,8 @@ export function buildCloudCandles(config: Config, liveDir: string | null, now: n
       if (after.length === 0) continue;
       series[timeframe] = after.map((bar): CloudRow => [bar.time / 1000, bar.open, bar.high, bar.low, bar.close, bar.tickVolume, bar.spreadPoints]);
     }
-    if (Object.keys(series).length > 0) symbols.push({ symbol, digits: symbolSpec(config, symbol).digits, series });
+    const spec = symbolSpec(config, symbol);
+    if (Object.keys(series).length > 0) symbols.push({ symbol, digits: spec.digits, contractSize: spec.contractSize, usdSide: spec.usdSide, series });
   }
   // The news the chart can show: important and medium, exact time, after the hidden set (TZ 17.61).
   const currencies = [...new Set(symbols.flatMap((item) => symbolCurrencies(item.symbol)))];
@@ -55,7 +56,8 @@ export function buildCloudCandles(config: Config, liveDir: string | null, now: n
       previous: event.previous,
     }),
   );
-  return { version: 1, pushedAt: now, zone, hiddenFrom: hidden.start, hiddenTo: hidden.end, symbols, news };
+  const account = { deposit: config.initialCapitalUsd, riskPct: config.riskPerTradePct };
+  return { version: 1, pushedAt: now, zone, hiddenFrom: hidden.start, hiddenTo: hidden.end, symbols, news, account };
 }
 
 /**

@@ -828,7 +828,8 @@ main:has(.terminal) {
   right: 72px;
   z-index: 6;
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   align-items: center;
   max-width: calc(100% - 84px);
   padding: 4px 4px 4px 10px;
@@ -889,5 +890,67 @@ main:has(.terminal) {
 
 .draw-label:focus {
   outline: none;
+  border-color: var(--accent);
+}
+
+/* Deposit and risk of a selected position, and the thickness of a line (TZ 17.62). */
+.draw-risk {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.draw-number {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.draw-number input {
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.draw-number input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.draw-widths {
+  display: flex;
+  gap: 2px;
+}
+
+.draw-width {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.draw-width span {
+  display: block;
+  width: 14px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.draw-width.on {
   border-color: var(--accent);
 }

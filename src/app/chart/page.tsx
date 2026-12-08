@@ -1,4 +1,5 @@
 import { CHART_ONLY_TIMEFRAMES, ConfigError, loadConfig, symbolNames, type AnyTimeframe, type Config } from "../../config";
+import { symbolSpec } from "../../engine/symbols";
 import { findExport } from "../_lib/big-series";
 import { isCloud } from "../_lib/cloud";
 import { CLOUD_MAX_BARS, CLOUD_TIMEFRAMES } from "../_lib/cloud-data";
@@ -6,6 +7,9 @@ import { readCloudCandles } from "../_lib/cloud-store";
 import { listSeriesFiles } from "../_lib/data-store";
 import { ChartWorkspace } from "./chart-workspace";
 import "./chart.css";
+
+/** Used only until the computer sends the config's numbers; without contracts no money is drawn anyway. */
+const ONLINE_RISK_UNTIL_SENT = { deposit: 10000, riskPct: 0.5 };
 
 // Files in the data directory change outside the app: read them on every request.
 export const dynamic = "force-dynamic";
@@ -36,6 +40,12 @@ async function OnlineChart() {
       timeframes={timeframes}
       brokerTimeZone={candles.zone}
       online={{ pushedAt: candles.pushedAt, maxBars: CLOUD_MAX_BARS }}
+      contracts={Object.fromEntries(
+        candles.symbols.flatMap((item) =>
+          item.contractSize === undefined || item.usdSide === undefined ? [] : [[item.symbol, { contractSize: item.contractSize, usdSide: item.usdSide }]],
+        ),
+      )}
+      riskDefaults={candles.account ?? ONLINE_RISK_UNTIL_SENT}
     />
   );
 }
@@ -75,5 +85,19 @@ export default function ChartPage() {
       </>
     );
   }
-  return <ChartWorkspace symbols={symbols} timeframes={timeframes} brokerTimeZone={config.brokerTimeZone} />;
+  const contracts = Object.fromEntries(
+    symbols.map((symbol) => {
+      const spec = symbolSpec(config, symbol);
+      return [symbol, { contractSize: spec.contractSize, usdSide: spec.usdSide }];
+    }),
+  );
+  return (
+    <ChartWorkspace
+      symbols={symbols}
+      timeframes={timeframes}
+      brokerTimeZone={config.brokerTimeZone}
+      contracts={contracts}
+      riskDefaults={{ deposit: config.initialCapitalUsd, riskPct: config.riskPerTradePct }}
+    />
+  );
 }

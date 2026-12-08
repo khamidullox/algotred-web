@@ -4,6 +4,7 @@
 // prices, not as bar numbers, so a drawing stays where it was on every
 // timeframe and after more history is loaded. Arrows, long and short
 // positions and the names of lines since TZ 17.62.
+import { lotHint } from "../../signals/lot-hint";
 import { STUDY_COLORS, STUDY_COLOR_NAMES } from "./chart-studies";
 
 export interface DrawPoint {
@@ -24,7 +25,15 @@ export interface Drawing {
   readonly text: string;
   /** The name the person gave a line or figure, written next to it; empty when none (and for a note). */
   readonly label: string;
+  /** Thickness of the lines: 1 thin, 2 middle, 3 thick (TZ 17.62). */
+  readonly width: DrawWidth;
 }
+
+export const DRAW_WIDTHS = [1, 2, 3] as const;
+export type DrawWidth = (typeof DRAW_WIDTHS)[number];
+export const DRAW_WIDTH_NAMES: Readonly<Record<DrawWidth, string>> = { 1: "тонкая", 2: "средняя", 3: "толстая" };
+/** Pixels of a line of each thickness; a selected drawing is half a pixel thicker. */
+export const DRAW_WIDTH_PX: Readonly<Record<DrawWidth, number>> = { 1: 1.5, 2: 2.5, 3: 3.5 };
 
 export type DrawGroup = "lines" | "shapes" | "positions" | "other";
 export const DRAW_GROUP_TITLES: Readonly<Record<DrawGroup, string>> = {
@@ -98,6 +107,69 @@ export function positionFacts(kind: "long" | "short", points: readonly DrawPoint
   return { entry, stop, take, risk, reward, ratio: risk > 0 ? reward / risk : null, sound: risk > 0 && reward > 0 };
 }
 
+/** What one lot of an instrument is: the project's config, as the backtests count it (TZ 17). */
+export interface Contract {
+  readonly contractSize: number;
+  /** "quote": the price is in USD; "base": USD is bought or sold and the result is in the other currency. */
+  readonly usdSide: "quote" | "base";
+}
+
+/** The account the position's money is counted for: USD, as the project's account. */
+export interface RiskAccount {
+  readonly deposit: number;
+  readonly riskPct: number;
+}
+
+/** Lots as the project and the "Signals" page round them. */
+export const POSITION_LOT_STEP = 0.01;
+
+/** The money of a long or short position drawn on the chart (TZ 17.62). */
+export interface PositionMoney {
+  /** deposit × risk% / 100: what may be lost at the stop. */
+  readonly allowed: number;
+  /** Lots that lose at most `allowed` at the stop, rounded down; 0 when even the smallest lot loses more. */
+  readonly lots: number;
+  readonly lotDigits: number;
+  /** USD lost at the stop and made at the take with `lots`. */
+  readonly lossAtStop: number;
+  readonly profitAtTake: number;
+  /** USD lost at the stop with the smallest lot. */
+  readonly minLotLoss: number;
+}
+
+/**
+ * Lot and money of a position, as the engine counts a trade (TZ 7.4): one lot
+ * moves `contractSize` units of the quote currency per 1.0 of price; for a
+ * USD-based pair that amount becomes USD at the price where it is taken, the
+ * stop for the loss and the take for the profit. Null when the position is not
+ * sound or the account gives nothing to risk. Without spread, commission and swap.
+ */
+export function positionMoney(
+  kind: "long" | "short",
+  points: readonly DrawPoint[],
+  contract: Contract,
+  account: RiskAccount,
+): PositionMoney | null {
+  const facts = positionFacts(kind, points);
+  if (!facts.sound) return null;
+  const usdPerPoint = (price: number): number => (contract.usdSide === "quote" ? contract.contractSize : contract.contractSize / price);
+  const allowed = (account.deposit * account.riskPct) / 100;
+  const hint = lotHint(
+    { moneyPerPointPerLot: usdPerPoint(facts.stop), lotStep: POSITION_LOT_STEP, lotMin: POSITION_LOT_STEP, lotMax: 0 },
+    allowed,
+    facts.risk,
+  );
+  if (hint === null) return null;
+  return {
+    allowed,
+    lots: hint.lots,
+    lotDigits: hint.lotDigits,
+    lossAtStop: hint.riskMoney,
+    profitAtTake: hint.lots * facts.reward * usdPerPoint(facts.take),
+    minLotLoss: hint.minLotRiskMoney,
+  };
+}
+
 export function drawTool(kind: DrawKind): DrawTool {
   return DRAW_TOOLS.find((tool) => tool.kind === kind) as DrawTool;
 }
@@ -143,6 +215,7 @@ export function makeDrawing(kind: DrawKind, points: readonly DrawPoint[], digits
     color: DRAW_COLORS.includes(color) ? color : DEFAULT_DRAW_COLOR,
     text: kind === "text" ? text.trim().slice(0, MAX_TEXT) : "",
     label: "",
+    width: 1,
   };
 }
 
@@ -163,7 +236,7 @@ const samePoint = (a: DrawPoint, b: DrawPoint): boolean => a.time === b.time && 
 function readDrawing(item: unknown, fallbackId: string): Drawing | null {
   if (typeof item === "number") {
     // The page before TZ 17.57 kept a list of prices: horizontal lines.
-    return Number.isFinite(item) ? { id: fallbackId, kind: "level", points: [{ time: 0, price: item }], color: DEFAULT_DRAW_COLOR, text: "", label: "" } : null;
+    return Number.isFinite(item) ? { id: fallbackId, kind: "level", points: [{ time: 0, price: item }], color: DEFAULT_DRAW_COLOR, text: "", label: "", width: 1 } : null;
   }
   if (typeof item !== "object" || item === null) return null;
   const raw = item as Record<string, unknown>;
@@ -172,13 +245,13 @@ function readDrawing(item: unknown, fallbackId: string): Drawing | null {
   // The two kinds of TZ 17.57 kept their points under other names.
   if (raw.points === undefined && raw.kind === "level") {
     return typeof raw.price === "number" && Number.isFinite(raw.price)
-      ? { id, kind: "level", points: [{ time: 0, price: raw.price }], color, text: "", label: "" }
+      ? { id, kind: "level", points: [{ time: 0, price: raw.price }], color, text: "", label: "", width: 1 }
       : null;
   }
   if (raw.points === undefined && raw.kind === "segment") {
     const { from, to } = raw;
     return isPoint(from) && isPoint(to) && !samePoint(from, to)
-      ? { id, kind: "segment", points: [{ time: from.time, price: from.price }, { time: to.time, price: to.price }], color, text: "", label: "" }
+      ? { id, kind: "segment", points: [{ time: from.time, price: from.price }, { time: to.time, price: to.price }], color, text: "", label: "", width: 1 }
       : null;
   }
   const kind = raw.kind;
@@ -194,7 +267,8 @@ function readDrawing(item: unknown, fallbackId: string): Drawing | null {
     if (text === "") return null;
   }
   const label = drawKind === "text" || typeof raw.label !== "string" ? "" : cleanLabel(raw.label);
-  return { id, kind: drawKind, points: clean, color, text, label };
+  const width = (DRAW_WIDTHS as readonly unknown[]).includes(raw.width) ? (raw.width as DrawWidth) : 1;
+  return { id, kind: drawKind, points: clean, color, text, label, width };
 }
 
 /**

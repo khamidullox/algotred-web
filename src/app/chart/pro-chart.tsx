@@ -4,7 +4,17 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, type CSS
 import type * as LW from "lightweight-charts";
 import type { ChartBar, ChartOrder, ChartTrade, NewsItem } from "../_lib/api-types";
 import { barAtOrBefore, exitBarIndex, lanes, withGaps, type Segment, type SwingLevel } from "../_lib/chart-math";
-import { drawTool, makeDrawing, pointCount, type DrawKind, type DrawPoint, type Drawing, type Px } from "../_lib/chart-drawings";
+import {
+  drawTool,
+  makeDrawing,
+  pointCount,
+  type Contract,
+  type DrawKind,
+  type DrawPoint,
+  type Drawing,
+  type Px,
+  type RiskAccount,
+} from "../_lib/chart-drawings";
 import { linePoints, type ChartType, type ScaleMode, type StudyOutput } from "../_lib/chart-studies";
 import { DrawingLayer, type Pick } from "./drawing-layer";
 
@@ -129,6 +139,8 @@ export function ProChart(props: {
   /** The drawing whose handles are shown; null when none. */
   selected: string | null;
   drawingsHidden: boolean;
+  /** The lot of the instrument and the account, for the money of long and short positions; null when unknown. */
+  money: { contract: Contract; account: RiskAccount } | null;
   tool: Tool;
   focus: Focus | null;
   /** What stands in the corner of each pane: the price pane first, then the indicators' panes. */
@@ -142,7 +154,7 @@ export function ProChart(props: {
   onHover: (index: number | null) => void;
   onEdge: (side: "older" | "newer") => void;
 }) {
-  const { bars, drawn, restart, dataKey, digits, intraday, type, scale, grid, magnet, plots, trades, orders, news, drawings, selected, drawingsHidden, tool, focus, legends } =
+  const { bars, drawn, restart, dataKey, digits, intraday, type, scale, grid, magnet, plots, trades, orders, news, drawings, selected, drawingsHidden, money, tool, focus, legends } =
     props;
   const container = useRef<HTMLDivElement>(null);
   const library = useRef<typeof LW | null>(null);
@@ -599,8 +611,9 @@ export function ProChart(props: {
         if (plot.structure !== null) {
           for (const swing of plot.structure.swings) {
             if (swing.label === null) continue;
+            // By default the label stands where the swing became known, not before (TZ 17.62).
             studyMarks.push({
-              time: at(swing.index),
+              time: at(plot.structure.labelAt === "event" ? swing.index : swing.knownIndex),
               position: swing.kind === "high" ? "aboveBar" : "belowBar",
               shape: "circle",
               size: 0.4,
@@ -826,8 +839,8 @@ export function ProChart(props: {
   // The person's drawings: a moved one is shown from the saved list again once it is saved.
   useEffect(() => {
     layer.setMoving(null);
-    layer.setState({ drawings, selected, hidden: drawingsHidden, digits });
-  }, [layer, drawings, selected, drawingsHidden, digits, scheme, mainVersion]);
+    layer.setState({ drawings, selected, hidden: drawingsHidden, digits, money });
+  }, [layer, drawings, selected, drawingsHidden, digits, money, scheme, mainVersion]);
 
   // A drawing left half placed does not outlive its tool or its chart.
   useEffect(() => dropDraft, [tool, dataKey, dropDraft]);

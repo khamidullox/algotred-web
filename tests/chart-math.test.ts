@@ -173,6 +173,27 @@ describe("marketStructure (TZ 17.62)", () => {
     expect(breaks[2]?.price).toBeCloseTo(2.9, 10);
   });
 
+  it("gives the same answer every time on the same bars", () => {
+    expect(marketStructure(bars, 1)).toEqual(marketStructure(bars, 1));
+  });
+
+  it("knows each swing only on the close of the wings-th bar after it, and each break on its own close", () => {
+    for (const swing of marketStructure(bars, 1).swings) expect(swing.knownIndex).toBe(swing.index + 1);
+    for (const swing of marketStructure(bars, 3).swings) expect(swing.knownIndex).toBe(swing.index + 3);
+    for (const item of marketStructure(bars, 1).breaks) expect(item.index).toBeGreaterThan(item.fromIndex);
+  });
+
+  it("calls an equal high LH and an equal low HL, and makes no swing between equal neighbours", () => {
+    const equal = [1, 3, 2, 3, 2, 1].map((close, i) => bar(i, close + 0.1, close - 0.1, close));
+    expect(marketStructure(equal, 1).swings.map((swing) => [swing.kind, swing.index, swing.label])).toEqual([
+      ["high", 1, null],
+      ["low", 2, null],
+      ["high", 3, "LH"],
+    ]);
+    const flat = [1, 3, 3, 1].map((close, i) => bar(i, close + 0.1, close - 0.1, close));
+    expect(marketStructure(flat, 1).swings).toEqual([]);
+  });
+
   it("does not look ahead: on the bars up to any moment it says what it said then", () => {
     const full = marketStructure(bars, 1);
     for (let end = 0; end < bars.length; end++) {

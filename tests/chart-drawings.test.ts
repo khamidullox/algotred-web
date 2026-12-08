@@ -18,6 +18,7 @@ import {
   parseDrawings,
   pointCount,
   positionFacts,
+  positionMoney,
   rayEnd,
   shapeOf,
   timeToLogical,
@@ -28,8 +29,8 @@ describe("parseDrawings", () => {
   it("reads the old list of prices as horizontal lines", () => {
     expect(parseDrawings('{"EURUSD":[1.1,1.2],"XAUUSD":[]}')).toEqual({
       EURUSD: [
-        { id: "d0", kind: "level", points: [{ time: 0, price: 1.1 }], color: DEFAULT_DRAW_COLOR, text: "", label: "" },
-        { id: "d1", kind: "level", points: [{ time: 0, price: 1.2 }], color: DEFAULT_DRAW_COLOR, text: "", label: "" },
+        { id: "d0", kind: "level", points: [{ time: 0, price: 1.1 }], color: DEFAULT_DRAW_COLOR, text: "", label: "", width: 1 },
+        { id: "d1", kind: "level", points: [{ time: 0, price: 1.2 }], color: DEFAULT_DRAW_COLOR, text: "", label: "", width: 1 },
       ],
     });
   });
@@ -45,7 +46,7 @@ describe("parseDrawings", () => {
     });
     expect(parseDrawings(text)).toEqual({
       EURUSD: [
-        { id: "d0", kind: "level", points: [{ time: 0, price: 1.15 }], color: DEFAULT_DRAW_COLOR, text: "", label: "" },
+        { id: "d0", kind: "level", points: [{ time: 0, price: 1.15 }], color: DEFAULT_DRAW_COLOR, text: "", label: "", width: 1 },
         {
           id: "d1",
           kind: "segment",
@@ -56,6 +57,7 @@ describe("parseDrawings", () => {
           color: DEFAULT_DRAW_COLOR,
           text: "",
           label: "",
+          width: 1,
         },
       ],
     });
@@ -69,6 +71,7 @@ describe("parseDrawings", () => {
       color: DRAW_COLORS[index % DRAW_COLORS.length] as string,
       text: kind === "text" ? "заметка" : "",
       label: kind === "text" ? "" : `имя ${index}`,
+      width: ((index % 3) + 1) as 1 | 2 | 3,
     }));
     expect(parseDrawings(JSON.stringify({ EURUSD: list }))).toEqual({ EURUSD: list });
   });
@@ -290,5 +293,48 @@ describe("arrows, positions and names (TZ 17.62)", () => {
     });
     expect(parseDrawings(saved).EURUSD?.map((item) => item.label)).toEqual(["max недели", "", ""]);
     expect(makeDrawing("long", [{ time: 0, price: 1 }, { time: 60, price: 0.9 }, { time: 60, price: 1.2 }], 5).label).toBe("");
+  });
+});
+
+describe("the money of a position (TZ 17.62)", () => {
+  const account = { deposit: 10000, riskPct: 0.5 };
+  const at = (prices: number[]) => prices.map((price, index) => ({ time: index * 60, price }));
+
+  it("sizes a USD-quoted pair: 20 pips of stop for 50 USD is 0.25 lots", () => {
+    const money = positionMoney("long", at([1.1, 1.098, 1.104]), { contractSize: 100000, usdSide: "quote" }, account);
+    expect(money?.allowed).toBe(50);
+    expect(money?.lots).toBe(0.25);
+    expect(money?.lossAtStop).toBeCloseTo(50, 6);
+    expect(money?.profitAtTake).toBeCloseTo(100, 6);
+  });
+
+  it("converts a USD-based pair at the stop and at the take, not with one formula for all", () => {
+    // USDJPY short: stop 150.50, take 149.00; 0.5 yen of stop per lot is 50 000 yen = 332.23 USD at 150.50.
+    const money = positionMoney("short", at([150, 150.5, 149]), { contractSize: 100000, usdSide: "base" }, { deposit: 10000, riskPct: 2 });
+    expect(money?.lots).toBe(0.6);
+    expect(money?.lossAtStop).toBeCloseTo((0.6 * 0.5 * 100000) / 150.5, 6);
+    expect(money?.profitAtTake).toBeCloseTo((0.6 * 1 * 100000) / 149, 6);
+  });
+
+  it("sizes an index by its contract and says when even the smallest lot risks too much", () => {
+    const index = { contractSize: 10, usdSide: "quote" as const };
+    expect(positionMoney("long", at([7000, 6950, 7100]), index, account)?.lots).toBe(0.1);
+    const tight = positionMoney("long", at([7000, 6000, 7100]), index, { deposit: 1000, riskPct: 1 });
+    expect(tight?.lots).toBe(0);
+    expect(tight?.minLotLoss).toBeCloseTo(100, 6);
+  });
+
+  it("gives no money for a position with the stop on the wrong side", () => {
+    expect(positionMoney("long", at([1.1, 1.102, 1.104]), { contractSize: 100000, usdSide: "quote" }, account)).toBeNull();
+  });
+
+  it("keeps the thickness, and reads an unknown one as thin", () => {
+    const saved = JSON.stringify({
+      EURUSD: [
+        { id: "a", kind: "level", points: [{ time: 0, price: 1.1 }], color: DEFAULT_DRAW_COLOR, text: "", label: "", width: 3 },
+        { id: "b", kind: "level", points: [{ time: 0, price: 1.2 }], color: DEFAULT_DRAW_COLOR, text: "", label: "", width: 7 },
+      ],
+    });
+    expect(parseDrawings(saved).EURUSD?.map((item) => item.width)).toEqual([3, 1]);
   });
 });
