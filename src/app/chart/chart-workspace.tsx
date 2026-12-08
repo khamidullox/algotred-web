@@ -1106,6 +1106,14 @@ export function ChartWorkspace({
                     onCommit={(riskPct) => saveRisk({ ...risk.own, riskPct })}
                     width={48}
                   />
+                  <span
+                    className="draw-source"
+                    title="Плановый риск: без спреда, комиссии, свопа и проскальзывания. Сделок сайт не открывает."
+                  >
+                    {contract === null
+                      ? "лот не считается: нет контракта"
+                      : `${contract.source}, лот от ${contract.lotMin} шагом ${contract.lotStep} · без спреда и комиссии`}
+                  </span>
                 </span>
               )}
               {chosen.kind !== "text" && (

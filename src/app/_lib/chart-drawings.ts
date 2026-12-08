@@ -107,11 +107,22 @@ export function positionFacts(kind: "long" | "short", points: readonly DrawPoint
   return { entry, stop, take, risk, reward, ratio: risk > 0 ? reward / risk : null, sound: risk > 0 && reward > 0 };
 }
 
-/** What one lot of an instrument is: the project's config, as the backtests count it (TZ 17). */
+/**
+ * What one lot of an instrument is and how lots may be chosen (TZ 17.63): the
+ * broker's facts from the MT5 indicator where it passes them (as the "Signals"
+ * page counts), else the project's config with the usual 0.01 lots.
+ */
 export interface Contract {
+  /** Units of the quote currency one lot gains or loses per 1.0 of price. */
   readonly contractSize: number;
   /** "quote": the price is in USD; "base": USD is bought or sold and the result is in the other currency. */
   readonly usdSide: "quote" | "base";
+  readonly lotStep: number;
+  readonly lotMin: number;
+  /** 0 when there is no upper limit. */
+  readonly lotMax: number;
+  /** Where the facts come from, in words: "терминал MetaQuotes-Demo" or "конфиг проекта". */
+  readonly source: string;
 }
 
 /** The account the position's money is counted for: USD, as the project's account. */
@@ -120,8 +131,26 @@ export interface RiskAccount {
   readonly riskPct: number;
 }
 
-/** Lots as the project and the "Signals" page round them. */
+/** Lots of an instrument the terminal does not describe, as the project and the "Signals" page round them. */
 export const POSITION_LOT_STEP = 0.01;
+
+const goodNumber = (value: unknown, positive: boolean): boolean =>
+  typeof value === "number" && Number.isFinite(value) && (positive ? value > 0 : value >= 0);
+
+/** True when a value read from a file is a whole contract. */
+export function isContract(value: unknown): value is Contract {
+  if (typeof value !== "object" || value === null) return false;
+  const raw = value as Record<string, unknown>;
+  return (
+    goodNumber(raw.contractSize, true) &&
+    (raw.usdSide === "quote" || raw.usdSide === "base") &&
+    goodNumber(raw.lotStep, true) &&
+    goodNumber(raw.lotMin, true) &&
+    goodNumber(raw.lotMax, false) &&
+    typeof raw.source === "string" &&
+    raw.source.length <= 80
+  );
+}
 
 /** The money of a long or short position drawn on the chart (TZ 17.62). */
 export interface PositionMoney {
@@ -135,6 +164,7 @@ export interface PositionMoney {
   readonly profitAtTake: number;
   /** USD lost at the stop with the smallest lot. */
   readonly minLotLoss: number;
+  readonly lotMin: number;
 }
 
 /**
@@ -155,7 +185,7 @@ export function positionMoney(
   const usdPerPoint = (price: number): number => (contract.usdSide === "quote" ? contract.contractSize : contract.contractSize / price);
   const allowed = (account.deposit * account.riskPct) / 100;
   const hint = lotHint(
-    { moneyPerPointPerLot: usdPerPoint(facts.stop), lotStep: POSITION_LOT_STEP, lotMin: POSITION_LOT_STEP, lotMax: 0 },
+    { moneyPerPointPerLot: usdPerPoint(facts.stop), lotStep: contract.lotStep, lotMin: contract.lotMin, lotMax: contract.lotMax },
     allowed,
     facts.risk,
   );
@@ -167,6 +197,7 @@ export function positionMoney(
     lossAtStop: hint.riskMoney,
     profitAtTake: hint.lots * facts.reward * usdPerPoint(facts.take),
     minLotLoss: hint.minLotRiskMoney,
+    lotMin: contract.lotMin,
   };
 }
 

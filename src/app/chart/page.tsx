@@ -1,5 +1,6 @@
 import { CHART_ONLY_TIMEFRAMES, ConfigError, loadConfig, symbolNames, type AnyTimeframe, type Config } from "../../config";
-import { symbolSpec } from "../../engine/symbols";
+import { defaultFeedDir, readTerminalFeed } from "../../signals/terminal-feed";
+import { chartMoney } from "../_lib/chart-contracts";
 import { findExport } from "../_lib/big-series";
 import { isCloud } from "../_lib/cloud";
 import { CLOUD_MAX_BARS, CLOUD_TIMEFRAMES } from "../_lib/cloud-data";
@@ -40,11 +41,7 @@ async function OnlineChart() {
       timeframes={timeframes}
       brokerTimeZone={candles.zone}
       online={{ pushedAt: candles.pushedAt, maxBars: CLOUD_MAX_BARS }}
-      contracts={Object.fromEntries(
-        candles.symbols.flatMap((item) =>
-          item.contractSize === undefined || item.usdSide === undefined ? [] : [[item.symbol, { contractSize: item.contractSize, usdSide: item.usdSide }]],
-        ),
-      )}
+      contracts={Object.fromEntries(candles.symbols.flatMap((item) => (item.contract === undefined ? [] : [[item.symbol, item.contract]])))}
       riskDefaults={candles.account ?? ONLINE_RISK_UNTIL_SENT}
     />
   );
@@ -85,19 +82,15 @@ export default function ChartPage() {
       </>
     );
   }
-  const contracts = Object.fromEntries(
-    symbols.map((symbol) => {
-      const spec = symbolSpec(config, symbol);
-      return [symbol, { contractSize: spec.contractSize, usdSide: spec.usdSide }];
-    }),
-  );
+  const feedDir = defaultFeedDir();
+  const money = chartMoney(config, feedDir === null ? { kind: "absent" } : readTerminalFeed(feedDir, Date.now()));
   return (
     <ChartWorkspace
       symbols={symbols}
       timeframes={timeframes}
       brokerTimeZone={config.brokerTimeZone}
-      contracts={contracts}
-      riskDefaults={{ deposit: config.initialCapitalUsd, riskPct: config.riskPerTradePct }}
+      contracts={money.contracts}
+      riskDefaults={money.account}
     />
   );
 }

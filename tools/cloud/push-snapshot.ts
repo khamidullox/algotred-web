@@ -53,7 +53,7 @@ import {
   watcherMark,
   type PushState,
 } from "../../src/app/_lib/snapshot-push";
-import { defaultFeedDir } from "../../src/signals/terminal-feed";
+import { defaultFeedDir, readTerminalFeed } from "../../src/signals/terminal-feed";
 
 const STATE_FILE = ".cloud-push.json";
 const DATA_STATE_FILE = ".cloud-push-data.json";
@@ -168,7 +168,8 @@ async function lookCandles(config: Config): Promise<Outcome> {
   const state = readDataState();
   // Cheap check first: without the time for a send nothing is built.
   if (!candlesDue(state.candles, "", now)) return { kind: "quiet" };
-  const candles = buildCloudCandles(config, defaultLiveDir(), now);
+  const feedDir = defaultFeedDir();
+  const candles = buildCloudCandles(config, defaultLiveDir(), now, feedDir === null ? { kind: "absent" } : readTerminalFeed(feedDir, now));
   if (candles === null) return { kind: "problem", text: "свечи не отправлены: граница скрытого набора неизвестна (проверьте страницу «Данные»)" };
   const fingerprint = candlesFingerprint(candles);
   if (!candlesDue(state.candles, fingerprint, now)) return { kind: "quiet" };

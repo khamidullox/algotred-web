@@ -18,14 +18,17 @@ import { CLOUD_MAX_BARS, CLOUD_TIMEFRAMES, type CloudCandles, type CloudReportIt
 import type { NewsItem } from "./api-types";
 import { getChartCalendar, getHoldoutRange } from "./data-store";
 import { getLiveSeries } from "./live-series";
+import type { FeedRead } from "../../signals/terminal-feed";
+import { chartMoney } from "./chart-contracts";
 import { isRunId, listRuns, newsForRun, readReport } from "./reports-store";
 
 /** The candles to send, or null when the hidden set is unknown: then nothing is sent at all. */
-export function buildCloudCandles(config: Config, liveDir: string | null, now: number): CloudCandles | null {
+export function buildCloudCandles(config: Config, liveDir: string | null, now: number, feed: FeedRead = { kind: "absent" }): CloudCandles | null {
   const hidden = getHoldoutRange(config);
   if (hidden === null) return null;
   const zone = config.brokerTimeZone;
   const symbols: CloudCandles["symbols"][number][] = [];
+  const money = chartMoney(config, feed);
   for (const symbol of symbolNames(config)) {
     const series: Partial<Record<(typeof CLOUD_TIMEFRAMES)[number], CloudRow[]>> = {};
     for (const timeframe of CLOUD_TIMEFRAMES) {
@@ -34,8 +37,8 @@ export function buildCloudCandles(config: Config, liveDir: string | null, now: n
       if (after.length === 0) continue;
       series[timeframe] = after.map((bar): CloudRow => [bar.time / 1000, bar.open, bar.high, bar.low, bar.close, bar.tickVolume, bar.spreadPoints]);
     }
-    const spec = symbolSpec(config, symbol);
-    if (Object.keys(series).length > 0) symbols.push({ symbol, digits: spec.digits, contractSize: spec.contractSize, usdSide: spec.usdSide, series });
+    const contract = money.contracts[symbol];
+    if (Object.keys(series).length > 0) symbols.push({ symbol, digits: symbolSpec(config, symbol).digits, ...(contract === undefined ? {} : { contract }), series });
   }
   // The news the chart can show: important and medium, exact time, after the hidden set (TZ 17.61).
   const currencies = [...new Set(symbols.flatMap((item) => symbolCurrencies(item.symbol)))];
@@ -56,8 +59,7 @@ export function buildCloudCandles(config: Config, liveDir: string | null, now: n
       previous: event.previous,
     }),
   );
-  const account = { deposit: config.initialCapitalUsd, riskPct: config.riskPerTradePct };
-  return { version: 1, pushedAt: now, zone, hiddenFrom: hidden.start, hiddenTo: hidden.end, symbols, news, account };
+  return { version: 1, pushedAt: now, zone, hiddenFrom: hidden.start, hiddenTo: hidden.end, symbols, news, account: money.account };
 }
 
 /**

@@ -365,8 +365,10 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     const tag = (line: readonly [Px, Px], text: string, color: string, above: boolean): void => {
       context.font = FONT;
       const width = context.measureText(text).width + 10;
-      const x = Math.max(2, Math.min(this.size.width - width - 2, line[0].x + 2));
       const y = above ? line[0].y - 19 : line[0].y + 3;
+      // The chart's TradingView mark sits in the bottom left corner: a tag there moves right of it.
+      const clear = y + 16 > this.size.height - 40 ? 48 : 2;
+      const x = Math.max(clear, Math.min(this.size.width - width - 2, line[0].x + 2));
       context.fillStyle = cssValue(color);
       roundRect(context, x, y, width, 16, 3);
       context.fill();
@@ -388,7 +390,7 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     if (!facts.sound || facts.ratio === null) parts.push("стоп или тейк не с той стороны");
     else {
       if (money !== null && money.lots > 0) parts.push(`лот ${money.lots.toFixed(money.lotDigits)} (риск ${this.money?.account.riskPct}% = ${usd(money.allowed)})`);
-      if (money !== null && money.lots === 0) parts.push(`даже 0.01 лота теряет ${usd(money.minLotLoss)}, больше ${usd(money.allowed)}`);
+      if (money !== null && money.lots === 0) parts.push(`даже ${money.lotMin.toFixed(money.lotDigits)} лота теряет ${usd(money.minLotLoss)}, больше ${usd(money.allowed)}`);
       parts.push(`риск : прибыль = 1 : ${facts.ratio.toFixed(2)}`);
     }
     const warn = !facts.sound || (money !== null && money.lots === 0);

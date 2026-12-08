@@ -298,10 +298,11 @@ describe("arrows, positions and names (TZ 17.62)", () => {
 
 describe("the money of a position (TZ 17.62)", () => {
   const account = { deposit: 10000, riskPct: 0.5 };
+  const fx = (usdSide: "quote" | "base") => ({ contractSize: 100000, usdSide, lotStep: 0.01, lotMin: 0.01, lotMax: 0, source: "конфиг проекта" });
   const at = (prices: number[]) => prices.map((price, index) => ({ time: index * 60, price }));
 
   it("sizes a USD-quoted pair: 20 pips of stop for 50 USD is 0.25 lots", () => {
-    const money = positionMoney("long", at([1.1, 1.098, 1.104]), { contractSize: 100000, usdSide: "quote" }, account);
+    const money = positionMoney("long", at([1.1, 1.098, 1.104]), fx("quote"), account);
     expect(money?.allowed).toBe(50);
     expect(money?.lots).toBe(0.25);
     expect(money?.lossAtStop).toBeCloseTo(50, 6);
@@ -310,22 +311,34 @@ describe("the money of a position (TZ 17.62)", () => {
 
   it("converts a USD-based pair at the stop and at the take, not with one formula for all", () => {
     // USDJPY short: stop 150.50, take 149.00; 0.5 yen of stop per lot is 50 000 yen = 332.23 USD at 150.50.
-    const money = positionMoney("short", at([150, 150.5, 149]), { contractSize: 100000, usdSide: "base" }, { deposit: 10000, riskPct: 2 });
+    const money = positionMoney("short", at([150, 150.5, 149]), fx("base"), { deposit: 10000, riskPct: 2 });
     expect(money?.lots).toBe(0.6);
     expect(money?.lossAtStop).toBeCloseTo((0.6 * 0.5 * 100000) / 150.5, 6);
     expect(money?.profitAtTake).toBeCloseTo((0.6 * 1 * 100000) / 149, 6);
   });
 
   it("sizes an index by its contract and says when even the smallest lot risks too much", () => {
-    const index = { contractSize: 10, usdSide: "quote" as const };
+    const index = { ...fx("quote"), contractSize: 10 };
     expect(positionMoney("long", at([7000, 6950, 7100]), index, account)?.lots).toBe(0.1);
     const tight = positionMoney("long", at([7000, 6000, 7100]), index, { deposit: 1000, riskPct: 1 });
     expect(tight?.lots).toBe(0);
     expect(tight?.minLotLoss).toBeCloseTo(100, 6);
   });
 
+  it("rounds to the broker's lot step and minimum, as the terminal gives them", () => {
+    // MetaQuotes-Demo: 1 USD a point per lot; US500 in 0.1 lots, US2000 in whole lots.
+    const us500 = { contractSize: 1, usdSide: "quote" as const, lotStep: 0.1, lotMin: 0.1, lotMax: 250, source: "терминал" };
+    expect(positionMoney("long", at([7000, 6965, 7100]), us500, account)?.lots).toBe(1.4);
+    const us2000 = { ...us500, lotStep: 1, lotMin: 1 };
+    const money = positionMoney("long", at([2700, 2680, 2760]), us2000, account);
+    expect(money?.lots).toBe(2);
+    expect(money?.lossAtStop).toBeCloseTo(40, 6);
+    expect(positionMoney("long", at([2700, 2600, 2760]), us2000, account)?.lots).toBe(0);
+    expect(positionMoney("long", at([7000, 6999, 7100]), us500, { deposit: 1e7, riskPct: 5 })?.lots).toBe(250);
+  });
+
   it("gives no money for a position with the stop on the wrong side", () => {
-    expect(positionMoney("long", at([1.1, 1.102, 1.104]), { contractSize: 100000, usdSide: "quote" }, account)).toBeNull();
+    expect(positionMoney("long", at([1.1, 1.102, 1.104]), fx("quote"), account)).toBeNull();
   });
 
   it("keeps the thickness, and reads an unknown one as thin", () => {

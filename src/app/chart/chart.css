@@ -895,6 +895,7 @@ main:has(.terminal) {
 
 /* Deposit and risk of a selected position, and the thickness of a line (TZ 17.62). */
 .draw-risk {
+  flex-wrap: wrap;
   display: flex;
   gap: 6px;
   align-items: center;
@@ -953,4 +954,9 @@ main:has(.terminal) {
 
 .draw-width.on {
   border-color: var(--accent);
+}
+
+.draw-source {
+  color: var(--muted);
+  font-size: 11px;
 }

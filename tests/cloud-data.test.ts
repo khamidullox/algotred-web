@@ -110,10 +110,11 @@ describe("the formats", () => {
     const parse = (value: unknown) => parseCloudCandles(JSON.stringify(value));
     const base = candles();
     const symbol = base.symbols[0] as CloudCandles["symbols"][number];
-    const good = { ...base, symbols: [{ ...symbol, contractSize: 100000, usdSide: "quote" as const }], account: { deposit: 10000, riskPct: 0.5 } };
+    const contract = { contractSize: 100000, usdSide: "quote" as const, lotStep: 0.01, lotMin: 0.01, lotMax: 0, source: "конфиг проекта" };
+    const good = { ...base, symbols: [{ ...symbol, contract }], account: { deposit: 10000, riskPct: 0.5 } };
     expect(parse(good)).toEqual(good);
-    expect(parse({ ...base, symbols: [{ ...symbol, contractSize: -1 }] })).toBeNull();
-    expect(parse({ ...base, symbols: [{ ...symbol, usdSide: "middle" }] })).toBeNull();
+    expect(parse({ ...base, symbols: [{ ...symbol, contract: { ...contract, contractSize: -1 } }] })).toBeNull();
+    expect(parse({ ...base, symbols: [{ ...symbol, contract: { ...contract, usdSide: "middle" } }] })).toBeNull();
     expect(parse({ ...base, account: { deposit: 0, riskPct: 0.5 } })).toBeNull();
     expect(candlesFingerprint(good)).not.toBe(candlesFingerprint(base));
   });
