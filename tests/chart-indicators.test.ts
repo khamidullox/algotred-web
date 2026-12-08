@@ -3,28 +3,33 @@ import type { ChartBar } from "../src/app/_lib/api-types";
 import {
   adx,
   awesome,
+  anchorPeriod,
   bollinger,
   cci,
+  cmf,
   ema,
   envelope,
   heikinAshi,
   hma,
   keltner,
   macd,
+  mfi,
   momentum,
+  obv,
   parabolicSar,
   roc,
   stdev,
   stochastic,
   supertrend,
+  vwap,
   williamsR,
   wma,
 } from "../src/app/_lib/chart-indicators";
 
 /** A bar from high, low and close; the open is given only where a test needs it. */
-function bar(index: number, high: number, low: number, close: number, open = close): ChartBar {
+function bar(index: number, high: number, low: number, close: number, open = close, tickVolume = 100): ChartBar {
   const time = 1_700_000_000 + index * 3600;
-  return { time, serverTime: time + 7200, open, high, low, close, spreadPoints: 5 };
+  return { time, serverTime: time + 7200, open, high, low, close, tickVolume, spreadPoints: 5 };
 }
 
 /** Rounds away the last bits of floating point so that arrays compare by value. */
@@ -219,5 +224,62 @@ describe("envelope, momentum and awesome", () => {
     // Middles 1, 2, 3, 4: the average of the last two is 3.5, of all four 2.5.
     const bars = [1, 2, 3, 4].map((middle, index) => bar(index, middle + 1, middle - 1, middle));
     expect(round(awesome(bars, 2, 4))).toEqual([Number.NaN, Number.NaN, Number.NaN, 1]);
+  });
+});
+
+describe("indicators by tick volume", () => {
+  /** A flat bar at one price with its tick volume. */
+  const flat = (index: number, price: number, volume: number): ChartBar => bar(index, price, price, price, price, volume);
+
+  it("obv adds the volume of a bar that closed higher and takes away the volume of one that closed lower", () => {
+    const bars = [10, 11, 11, 9, 12].map((close, index) => flat(index, close, (index + 1) * 100));
+    expect(obv(bars)).toEqual([0, 200, 200, -200, 300]);
+  });
+
+  it("anchorPeriod starts a week on Monday and a month on its first day, by server time", () => {
+    const at = (iso: string): number => Date.parse(`${iso}Z`) / 1000;
+    expect(anchorPeriod(at("2026-12-06T23:00:00"), "week")).toBe(anchorPeriod(at("2026-12-01T00:00:00"), "week"));
+    expect(anchorPeriod(at("2026-12-07T00:00:00"), "week")).toBe(anchorPeriod(at("2026-12-06T23:00:00"), "week") + 1);
+    expect(anchorPeriod(at("2026-12-13T23:59:00"), "week")).toBe(anchorPeriod(at("2026-12-07T00:00:00"), "week"));
+    expect(anchorPeriod(at("2026-12-01T00:00:00"), "month")).toBe(anchorPeriod(at("2026-11-30T23:00:00"), "month") + 1);
+    expect(anchorPeriod(at("2027-01-01T00:00:00"), "month")).toBe(anchorPeriod(at("2026-12-31T23:00:00"), "month") + 1);
+    expect(anchorPeriod(at("2026-12-08T00:00:00"), "day")).toBe(anchorPeriod(at("2026-12-07T23:59:00"), "day") + 1);
+  });
+
+  it("vwap weighs the typical price by volume from the first bar of each day", () => {
+    const day = (iso: string, price: number, volume: number): ChartBar => {
+      const serverTime = Date.parse(`${iso}Z`) / 1000;
+      return { ...flat(0, price, volume), time: serverTime - 7200, serverTime };
+    };
+    const bars = [
+      day("2026-12-07T10:00:00", 10, 1),
+      day("2026-12-07T11:00:00", 12, 1),
+      day("2026-12-07T12:00:00", 14, 2),
+      day("2026-12-08T00:00:00", 20, 0),
+      day("2026-12-08T01:00:00", 22, 5),
+    ];
+    const result = vwap(bars, "day");
+    // (10 + 12 + 14 × 2) / 4 = 12.5; a new day with no volume yet has no average.
+    expect(result.value).toEqual([10, 11, 12.5, Number.NaN, 22]);
+    expect(result.period[3]).toBe((result.period[0] as number) + 1);
+    expect(round(vwap(bars, "week").value)).toEqual([10, 11, 12.5, 12.5, round([(50 + 110) / 9])[0]]);
+  });
+
+  it("mfi is RSI of volume times the typical price", () => {
+    // Typical prices 10, 11, 10.5, 12 with volumes 100…400: flows 1000, 2200, 3150, 4800.
+    const bars = [10, 11, 10.5, 12].map((price, index) => flat(index, price, (index + 1) * 100));
+    expect(round(mfi(bars, 2), 4)).toEqual([Number.NaN, Number.NaN, 41.1215, 60.3774]);
+    // A window in which nothing fell reads 100; one with no change at all has no value.
+    expect(mfi([10, 11, 12].map((price, index) => flat(index, price, 50)), 2)[2]).toBe(100);
+    expect(mfi([10, 10, 10].map((price, index) => flat(index, price, 50)), 2)[2]).toBeNaN();
+  });
+
+  it("cmf averages where the closes stand inside their bars, weighted by volume", () => {
+    const bars = [
+      bar(0, 12, 10, 11.5, 11, 100), // +0.5 × 100
+      bar(1, 12, 10, 10, 11, 300), // −1 × 300
+      bar(2, 11, 11, 11, 11, 50), // no range: 0
+    ];
+    expect(round(cmf(bars, 2))).toEqual([Number.NaN, -0.625, round([-300 / 350])[0]]);
   });
 });

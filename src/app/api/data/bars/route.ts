@@ -133,6 +133,7 @@ export function GET(request: Request): Response {
       high: bar.high,
       low: bar.low,
       close: bar.close,
+      tickVolume: bar.tickVolume,
       spreadPoints: bar.spreadPoints,
     };
   });

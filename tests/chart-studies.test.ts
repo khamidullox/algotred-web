@@ -30,7 +30,7 @@ import {
 const bars: ChartBar[] = Array.from({ length: 60 }, (_, index) => {
   const time = 1_700_000_000 + index * 3600;
   const middle = 100 + index * 0.3 + 4 * Math.sin(index / 3);
-  return { time, serverTime: time + 7200, open: middle - 0.4, high: middle + 1, low: middle - 1.2, close: middle + 0.3, spreadPoints: 5 };
+  return { time, serverTime: time + 7200, open: middle - 0.4, high: middle + 1, low: middle - 1.2, close: middle + 0.3, tickVolume: 100 + ((index * 37) % 90), spreadPoints: 5 };
 });
 
 const one = (kind: StudyInstance["kind"], params: Record<string, number> = {}): StudyInstance => addStudy([], kind, params)[0] as StudyInstance;
@@ -197,6 +197,15 @@ describe("a line with holes", () => {
     ]);
   });
 
+  it("hides the point before a bar that starts a new stretch", () => {
+    expect(linePoints([1, 2, 3, 4], [2])).toEqual([
+      { value: 1, hidden: false },
+      { value: 2, hidden: true },
+      { value: 3, hidden: false },
+      { value: 4, hidden: false },
+    ]);
+  });
+
   it("keeps a whole line as it is", () => {
     expect(linePoints([3, 4, 5])).toEqual([3, 4, 5].map((value) => ({ value, hidden: false })));
   });
@@ -251,6 +260,16 @@ describe("a break in the history", () => {
     expect(Number.isFinite(values[39])).toBe(true);
   });
 
+  it("does not join a line across the break, even one that has a value on every bar", () => {
+    const output = buildStudy(one("obv"), bars, 40);
+    expect(output.lines[0]?.breaks).toEqual([40]);
+    expect(output.lines[0]?.values[40]).toBe(0);
+    const vwapLine = buildStudy(one("vwap"), bars, 40).lines[0];
+    const before = buildStudy(one("vwap"), bars.slice(0, 40)).lines[0]?.breaks ?? [];
+    const after = buildStudy(one("vwap"), bars.slice(40)).lines[0]?.breaks ?? [];
+    expect(vwapLine?.breaks).toEqual([...before, 40, ...after.map((at) => at + 40)]);
+  });
+
   it("moves the reversal levels found after the break to their bars", () => {
     const instance = addStudy([], "swings", { wings: 2 })[0] as StudyInstance;
     const whole = buildStudy(instance, bars, 30);
@@ -293,6 +312,51 @@ describe("what a strategy reads", () => {
   });
 });
 
+describe("tick volume on the chart", () => {
+  it("draws the volume as columns coloured by the candle and its average as a line", () => {
+    const output = buildStudy(one("volume", { period: 3 }), bars);
+    expect(output.pane).toBe("own");
+    expect(output.decimals).toBe(0);
+    expect(output.histogram?.values).toEqual(bars.map((bar) => bar.tickVolume));
+    expect(output.histogram?.rising).toEqual(bars.map((bar) => bar.close >= bar.open));
+    const average = output.lines[0]?.values ?? [];
+    expect(average[2]).toBeCloseTo(((bars[0]?.tickVolume ?? 0) + (bars[1]?.tickVolume ?? 0) + (bars[2]?.tickVolume ?? 0)) / 3, 8);
+    expect(studyTitle(one("volume"))).toBe("Vol 20");
+  });
+
+  it("picks where VWAP starts again from a list and keeps only the values of the list", () => {
+    expect(one("vwap").params).toEqual({ anchor: 1 });
+    expect(studyTitle(one("vwap"))).toBe("VWAP день");
+    expect(studyTitle(one("vwap", { anchor: 2 }))).toBe("VWAP неделя");
+    expect(studyTitle(one("vwap", { anchor: 3 }))).toBe("VWAP месяц");
+    expect(cleanParams("vwap", { anchor: 2.5 })).toEqual({ anchor: 1 });
+    expect(cleanParams("vwap", { anchor: 7 })).toEqual({ anchor: 1 });
+    expect(cleanParams("vwap", { anchor: "2" })).toEqual({ anchor: 1 });
+    expect(cleanParams("vwap", { anchor: 3 })).toEqual({ anchor: 3 });
+  });
+
+  it("breaks VWAP at the first bar of every day, so that no day is joined to the next", () => {
+    // The fixture's bars are an hour apart: a server day changes every 24 bars.
+    const output = buildStudy(one("vwap"), bars);
+    expect(output.lines).toHaveLength(1);
+    const day = (index: number): number => Math.floor((bars[index] as ChartBar).serverTime / 86_400);
+    const starts = bars.map((_, index) => index).filter((index) => index > 0 && day(index) !== day(index - 1));
+    expect(starts.length).toBeGreaterThan(1);
+    expect(output.lines[0]?.breaks).toEqual(starts);
+    // At the first bar of each day VWAP is that bar's typical price.
+    for (const index of [0, ...starts]) {
+      const bar = bars[index] as ChartBar;
+      expect(output.lines[0]?.values[index]).toBeCloseTo((bar.high + bar.low + bar.close) / 3, 8);
+    }
+    // The last bar of a day is an invisible point: nothing joins it to the next day.
+    const points = linePoints(output.lines[0]?.values ?? [], output.lines[0]?.breaks);
+    for (const index of starts) {
+      expect(points[index - 1]?.hidden, `bar ${index - 1}`).toBe(true);
+      expect(points[index]?.hidden, `bar ${index}`).toBe(false);
+    }
+  });
+});
+
 describe("parseSetup", () => {
   it("reads back what was saved", () => {
     const setup = { type: "heikin", scale: "log", grid: false, magnet: true, studies: addStudy(addStudy([], "ema"), "macd") } as const;
@@ -309,7 +373,7 @@ describe("parseSetup", () => {
       studies: [
         { id: "a", kind: "sma", params: { period: 100000 }, color: "red" },
         { id: "a", kind: "ema", params: {}, color: STUDY_COLORS[2] },
-        { id: "b", kind: "volume", params: {}, color: STUDY_COLORS[2] },
+        { id: "b", kind: "ichimoku", params: {}, color: STUDY_COLORS[2] },
         { id: "c", kind: "rsi", params: null, color: STUDY_COLORS[2], hidden: true },
         "junk",
       ],

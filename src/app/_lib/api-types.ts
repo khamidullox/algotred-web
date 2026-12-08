@@ -11,6 +11,12 @@ export interface ChartBar {
   high: number;
   low: number;
   close: number;
+  /**
+   * Tick volume from the MT5 <TICKVOL> column: how many times the price
+   * changed during the bar on the broker's server. Not a count of trades, and
+   * its level differs from server to server and from year to year (TZ 17.34).
+   */
+  tickVolume: number;
   spreadPoints: number;
 }
 

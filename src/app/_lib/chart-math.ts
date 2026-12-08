@@ -17,7 +17,7 @@ const asBar = (bar: ChartBar): Bar => ({
   high: bar.high,
   low: bar.low,
   close: bar.close,
-  tickVolume: 0,
+  tickVolume: bar.tickVolume,
   spreadPoints: bar.spreadPoints,
 });
 
@@ -122,6 +122,7 @@ export function aggregateH4(hours: readonly ChartBar[]): ChartBar[] {
       high: Math.max(...block.bars.map((bar) => bar.high)),
       low: Math.min(...block.bars.map((bar) => bar.low)),
       close: last.close,
+      tickVolume: block.bars.reduce((total, bar) => total + bar.tickVolume, 0),
       spreadPoints: Math.min(...block.bars.map((bar) => bar.spreadPoints)),
     });
   };

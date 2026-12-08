@@ -110,6 +110,8 @@ export function ProChart(props: {
   bars: readonly ChartBar[];
   /** The candles as drawn: the bars themselves, or their Heikin Ashi form. */
   drawn: readonly ChartBar[];
+  /** The first bar after a break in the history (the hidden holdout set); 0 when there is none. */
+  restart: number;
   /** Changes with the symbol, timeframe or a fresh load: the view is reset then. */
   dataKey: string;
   digits: number;
@@ -134,7 +136,7 @@ export function ProChart(props: {
   onHover: (index: number | null) => void;
   onEdge: (side: "older" | "newer") => void;
 }) {
-  const { bars, drawn, dataKey, digits, intraday, type, scale, grid, magnet, plots, trades, orders, news, drawings, tool, focus, legends } = props;
+  const { bars, drawn, restart, dataKey, digits, intraday, type, scale, grid, magnet, plots, trades, orders, news, drawings, tool, focus, legends } = props;
   const container = useRef<HTMLDivElement>(null);
   const library = useRef<typeof LW | null>(null);
   const chartRef = useRef<LW.IChartApi | null>(null);
@@ -398,7 +400,11 @@ export function ProChart(props: {
           drawn.map((bar) => ({ time: bar.serverTime as Time, open: bar.open, high: bar.high, low: bar.low, close: bar.close })),
         );
       } else {
-        (main as LW.ISeriesApi<"Line">).setData(bars.map((bar) => ({ time: bar.serverTime as Time, value: bar.close })));
+        // The price line is not joined across the hidden holdout set: the stretch into the first bar after it is invisible.
+        const gap = family === "line" ? { color: "transparent" } : { lineColor: "transparent", topColor: "transparent", bottomColor: "transparent" };
+        (main as LW.ISeriesApi<"Line">).setData(
+          bars.map((bar, index) => ({ time: bar.serverTime as Time, value: bar.close, ...(restart > 0 && index === restart - 1 ? gap : {}) })),
+        );
       }
     } catch {
       setProblem("График не построен: свечи идут не по порядку или повторяются.");
@@ -409,13 +415,13 @@ export function ProChart(props: {
     const quietLine = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false } as const;
     // A line is not joined across its holes (the warm-up after the hidden set, the other side of a
     // two-colour line); dots have no line to join, so their holes stay empty.
-    const line = (values: readonly number[], options: LW.LineSeriesPartialOptions, pane = 0): LW.ISeriesApi<"Line"> => {
+    const line = (values: readonly number[], options: LW.LineSeriesPartialOptions, pane = 0, breaks: readonly number[] = []): LW.ISeriesApi<"Line"> => {
       const series = chart.addSeries(lw.LineSeries, { lineWidth: 1, ...quietLine, ...options }, pane);
       if (options.lineVisible === false) {
         series.setData(values.map((value, index) => (Number.isFinite(value) ? { time: at(index), value } : { time: at(index) })));
       } else {
         series.setData(
-          linePoints(values).map((point, index) =>
+          linePoints(values, breaks).map((point, index) =>
             point === null
               ? { time: at(index) }
               : point.hidden
@@ -476,6 +482,7 @@ export function ProChart(props: {
               lastValueVisible: own,
             },
             index,
+            item.breaks,
           );
           first ??= series;
         }
@@ -688,7 +695,7 @@ export function ProChart(props: {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(release);
     };
-  }, [ready, scheme, bars, drawn, dataKey, digits, intraday, type, plots, trades, orders, news, drawings, measure]);
+  }, [ready, scheme, bars, drawn, restart, dataKey, digits, intraday, type, plots, trades, orders, news, drawings, measure]);
 
   // Centre on a requested moment once its bar is loaded.
   useEffect(() => {

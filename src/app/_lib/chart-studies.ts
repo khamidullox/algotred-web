@@ -10,19 +10,24 @@ import {
   awesome,
   bollinger,
   cci,
+  cmf,
   ema,
   envelope,
   hma,
   keltner,
   macd,
+  mfi,
   momentum,
+  obv,
   parabolicSar,
   roc,
   stochastic,
   supertrend,
   williamsR,
   wma,
+  vwap,
   type Bands,
+  type VwapAnchor,
 } from "./chart-indicators";
 import { atr, channel, rsiWilder, sma, swingLevels, type SwingLevel } from "./chart-math";
 
@@ -69,10 +74,15 @@ export type StudyKind =
   | "awesome"
   | "adx"
   | "atr"
+  | "volume"
+  | "obv"
+  | "vwap"
+  | "mfi"
+  | "cmf"
   | "donchian"
   | "swings";
 
-export type StudyGroup = "averages" | "channels" | "trend" | "oscillators" | "strength" | "levels";
+export type StudyGroup = "averages" | "channels" | "trend" | "oscillators" | "strength" | "volume" | "levels";
 
 export const GROUP_TITLES: Readonly<Record<StudyGroup, string>> = {
   averages: "Скользящие средние",
@@ -80,6 +90,7 @@ export const GROUP_TITLES: Readonly<Record<StudyGroup, string>> = {
   trend: "Линии, которые идут за ценой",
   oscillators: "Осцилляторы",
   strength: "Сила движения и размер свечи",
+  volume: "По тиковому объёму",
   levels: "Уровни стратегий проекта",
 };
 
@@ -91,6 +102,8 @@ export interface StudyParam {
   readonly step: number;
   /** The value a new copy starts with. */
   readonly value: number;
+  /** A setting picked from a list rather than typed: each value with its name. */
+  readonly choices?: readonly { readonly value: number; readonly label: string }[];
 }
 
 export interface StudyLine {
@@ -103,6 +116,8 @@ export interface StudyLine {
   readonly steps: boolean;
   /** Points without a line between them. */
   readonly dots: boolean;
+  /** Bars that start a new stretch: the line is not joined to them from the bar before. */
+  readonly breaks: readonly number[];
 }
 
 export interface StudyLegendItem {
@@ -169,6 +184,7 @@ const line = (values: readonly number[], color: string, options: Partial<Omit<St
   style: "solid",
   steps: false,
   dots: false,
+  breaks: [],
   ...options,
 });
 
@@ -194,6 +210,18 @@ const bands = (result: Bands, color: string, steps = false): Drawn => ({
 });
 
 const rising = (values: readonly number[]): boolean[] => values.map((value, index) => index === 0 || value >= (values[index - 1] as number));
+
+/** Where the average by volume starts again, as the setting stores it. */
+const ANCHORS: readonly { readonly value: number; readonly label: string; readonly every: string; readonly anchor: VwapAnchor }[] = [
+  { value: 1, label: "день", every: "каждый день", anchor: "day" },
+  { value: 2, label: "неделя", every: "каждую неделю", anchor: "week" },
+  { value: 3, label: "месяц", every: "каждый месяц", anchor: "month" },
+];
+const anchorOf = (params: Params): (typeof ANCHORS)[number] => ANCHORS.find((item) => item.value === of(params, "anchor")) ?? (ANCHORS[0] as (typeof ANCHORS)[number]);
+
+/** The bars at which a new period starts, the first bar aside. */
+const periodStarts = (periods: readonly number[]): number[] =>
+  periods.flatMap((period, index) => (index > 0 && period !== periods[index - 1] ? [index] : []));
 
 export const STUDIES: readonly StudyDefinition[] = [
   {
@@ -466,6 +494,93 @@ export const STUDIES: readonly StudyDefinition[] = [
     draw: (params, bars, color) => single(atr(bars, of(params, "period")), color, "ATR"),
   },
   {
+    kind: "volume",
+    short: "Vol",
+    name: "Тиковый объём",
+    about:
+      "Сколько раз за свечу менялась цена на сервере брокера, а не сколько куплено и продано; уровень зависит от сервера и года. Столбик зелёный у свечи, закрывшейся выше открытия. Линия — средняя за N свечей.",
+    group: "volume",
+    pane: "own",
+    params: [period(20, "Средняя за")],
+    colored: true,
+    draw: (params, bars, color) => {
+      const volume = bars.map((bar) => bar.tickVolume);
+      const average = sma(volume, of(params, "period"));
+      return {
+        lines: [line(average, color, { width: 1 })],
+        histogram: { values: volume, rising: bars.map((bar) => bar.close >= bar.open) },
+        legend: [
+          { label: "объём", color: SPLIT_COLOR, values: volume },
+          { label: "средняя", color, values: average },
+        ],
+        decimals: 0,
+      };
+    },
+  },
+  {
+    kind: "obv",
+    short: "OBV",
+    name: "Балансовый объём OBV",
+    about:
+      "Накопленный тиковый объём: объём свечи прибавляется, если она закрылась выше предыдущей, и вычитается, если ниже. Счёт идёт от первой загруженной свечи, поэтому смысл имеет наклон линии, а не само число.",
+    group: "volume",
+    pane: "own",
+    params: [],
+    colored: true,
+    draw: (_params, bars, color) => ({ ...single(obv(bars), color, "OBV"), decimals: 0 }),
+  },
+  {
+    kind: "vwap",
+    short: "VWAP",
+    name: "Средняя цена по объёму VWAP",
+    about:
+      "Средняя цена свечей (максимум, минимум, закрытие), взвешенная по тиковому объёму, от начала дня, недели или месяца по времени сервера. На D1 выберите неделю или месяц: дневная начинается заново на каждой свече.",
+    group: "volume",
+    pane: "price",
+    params: [
+      {
+        key: "anchor",
+        label: "Начинать заново",
+        min: 1,
+        max: 3,
+        step: 1,
+        value: 1,
+        choices: ANCHORS.map(({ value, every }) => ({ value, label: every })),
+      },
+    ],
+    colored: true,
+    title: (params) => `VWAP ${anchorOf(params).label}`,
+    draw: (params, bars, color) => {
+      const result = vwap(bars, anchorOf(params).anchor);
+      return {
+        lines: [line(result.value, color, { breaks: periodStarts(result.period) })],
+        legend: [{ label: "VWAP", color, values: result.value }],
+      };
+    },
+  },
+  {
+    kind: "mfi",
+    short: "MFI",
+    name: "Индекс денежного потока MFI",
+    about: "От 0 до 100: как RSI, только каждая свеча весит по своему тиковому объёму. Считается по средней цене свечи (максимум, минимум, закрытие).",
+    group: "volume",
+    pane: "own",
+    params: [period(14, "Период", 200)],
+    colored: true,
+    draw: (params, bars, color) => ({ ...single(mfi(bars, of(params, "period")), color, "MFI"), guides: [20, 80], decimals: 2 }),
+  },
+  {
+    kind: "cmf",
+    short: "CMF",
+    name: "Денежный поток Чайкина CMF",
+    about: "От −1 до +1: где в среднем закрывались свечи за N свечей — у максимума (+1) или у минимума (−1), с весом по тиковому объёму.",
+    group: "volume",
+    pane: "own",
+    params: [period(20, "Период", 200)],
+    colored: true,
+    draw: (params, bars, color) => ({ ...single(cmf(bars, of(params, "period")), color, "CMF"), guides: [0], decimals: 3 }),
+  },
+  {
     kind: "donchian",
     short: "Экстремум",
     name: "Экстремум N свечей",
@@ -514,6 +629,7 @@ export function studyDefinition(kind: StudyKind): StudyDefinition {
 
 /** A setting brought to its step and its limits; anything that is not a number becomes the starting value. */
 function cleanValue(spec: StudyParam, raw: unknown): number {
+  if (spec.choices !== undefined) return spec.choices.some((choice) => choice.value === raw) ? (raw as number) : spec.value;
   const value = typeof raw === "number" && Number.isFinite(raw) ? raw : spec.value;
   const stepped = Math.round(value / spec.step) * spec.step;
   return Number(Math.min(spec.max, Math.max(spec.min, stepped)).toFixed(4));
@@ -617,9 +733,11 @@ export interface LinePoint {
  * that already stand at the next value, and the last point before the hole is
  * invisible too: the colour of a point is the colour of the stretch that
  * starts at it. Null where there is nothing: before the first value and after
- * the last one.
+ * the last one. `breaks` are bars that start a new stretch although the bar
+ * before has a value: that bar's point is invisible as well.
  */
-export function linePoints(values: readonly number[]): (LinePoint | null)[] {
+export function linePoints(values: readonly number[], breaks: readonly number[] = []): (LinePoint | null)[] {
+  const starts = new Set(breaks);
   let last = values.length - 1;
   while (last >= 0 && !Number.isFinite(values[last])) last -= 1;
   const out: (LinePoint | null)[] = new Array<LinePoint | null>(values.length).fill(null);
@@ -627,7 +745,7 @@ export function linePoints(values: readonly number[]): (LinePoint | null)[] {
   for (let index = last; index >= 0; index--) {
     const value = values[index] as number;
     if (Number.isFinite(value)) {
-      out[index] = { value, hidden: index < last && !Number.isFinite(values[index + 1]) };
+      out[index] = { value, hidden: index < last && (!Number.isFinite(values[index + 1]) || starts.has(index + 1)) };
       ahead = value;
     } else {
       out[index] = { value: ahead, hidden: true };
@@ -676,7 +794,15 @@ export function buildStudy(instance: StudyInstance, bars: readonly ChartBar[], r
     id: instance.id,
     title: studyTitle(instance),
     pane: definition.pane,
-    lines: first.lines.map((item, index) => ({ ...item, values: joined(item.values, second?.lines[index]?.values) })),
+    lines: first.lines.map((item, index) => {
+      if (second === null) return item;
+      const after = second.lines[index];
+      return {
+        ...item,
+        values: joined(item.values, after?.values),
+        breaks: [...item.breaks, restart, ...(after?.breaks ?? []).map((at) => at + restart)],
+      };
+    }),
     histogram:
       first.histogram == null
         ? null

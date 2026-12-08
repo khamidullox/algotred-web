@@ -8,7 +8,7 @@ const SHIFT = 2 * HOUR;
 
 function bar(index: number, high: number, low: number, close = (high + low) / 2, step = HOUR): ChartBar {
   const time = 1_700_000_000 - (1_700_000_000 % (4 * HOUR)) + index * step - SHIFT;
-  return { time, serverTime: time + SHIFT, open: (high + low) / 2, high, low, close, spreadPoints: 5 };
+  return { time, serverTime: time + SHIFT, open: (high + low) / 2, high, low, close, tickVolume: 10 + index, spreadPoints: 5 };
 }
 
 describe("channel", () => {
@@ -54,6 +54,8 @@ describe("aggregateH4", () => {
     const candles = aggregateH4(hours);
     expect(candles).toHaveLength(1);
     expect(candles[0]).toMatchObject({ open: 1.5, high: 4, low: 0.5, close: 1, serverTime: hours[0]?.serverTime, time: hours[0]?.time });
+    // Tick volume of the four hours added up: 10 + 11 + 12 + 13.
+    expect(candles[0]?.tickVolume).toBe(46);
   });
 
   it("starts a block at a multiple of four hours even when its first hour is missing", () => {

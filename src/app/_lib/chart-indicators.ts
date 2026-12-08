@@ -368,3 +368,117 @@ export function awesome(bars: readonly ChartBar[], fast: number, slow: number): 
   const calm = sma(middle, slow);
   return quick.map((value, index) => value - (calm[index] as number));
 }
+
+// Indicators by tick volume (TZ 17.58). The volume is the MT5 tick volume of
+// the broker's server: how many times the price changed, not how much traded.
+
+/** Typical price of a bar: the average of its high, low and close. */
+const typical = (bar: ChartBar): number => (bar.high + bar.low + bar.close) / 3;
+
+/** On-balance volume: the volume added on a bar that closed higher, taken away on one that closed lower; zero on the first bar. */
+export function obv(bars: readonly ChartBar[]): number[] {
+  const out: number[] = [];
+  let total = 0;
+  bars.forEach((bar, index) => {
+    const before = bars[index - 1];
+    if (before !== undefined) {
+      if (bar.close > before.close) total += bar.tickVolume;
+      else if (bar.close < before.close) total -= bar.tickVolume;
+    }
+    out.push(total);
+  });
+  return out;
+}
+
+/** When the average by volume starts again: every server day, week (from Monday) or month. */
+export type VwapAnchor = "day" | "week" | "month";
+
+/** Number of the server day, week or month a bar opens in; a change means a new period. */
+export function anchorPeriod(serverTime: number, anchor: VwapAnchor): number {
+  const day = Math.floor(serverTime / 86_400);
+  if (anchor === "day") return day;
+  // 1 January 1970 was a Thursday: adding three days makes every week start on a Monday.
+  if (anchor === "week") return Math.floor((day + 3) / 7);
+  const date = new Date(serverTime * 1000);
+  return date.getUTCFullYear() * 12 + date.getUTCMonth();
+}
+
+/**
+ * Average price weighted by volume (VWAP) from the first bar of each period:
+ * the sum of typical price × volume over the sum of volume. `period` is the
+ * number of the period each bar belongs to, so that the line can be broken
+ * where a new one starts. NaN while a period has had no volume yet.
+ */
+export function vwap(bars: readonly ChartBar[], anchor: VwapAnchor): { value: number[]; period: number[] } {
+  const value: number[] = [];
+  const period: number[] = [];
+  let current = Number.NaN;
+  let weighted = 0;
+  let volume = 0;
+  for (const bar of bars) {
+    const which = anchorPeriod(bar.serverTime, anchor);
+    if (which !== current) {
+      current = which;
+      weighted = 0;
+      volume = 0;
+    }
+    weighted += typical(bar) * bar.tickVolume;
+    volume += bar.tickVolume;
+    value.push(volume > 0 ? weighted / volume : Number.NaN);
+    period.push(which);
+  }
+  return { value, period };
+}
+
+/**
+ * Money Flow Index: RSI in which every bar counts with its volume. Volume ×
+ * typical price goes to the rising side when the typical price went up from
+ * the bar before, to the falling side when it went down; the index is
+ * 100 − 100 / (1 + rising sum / falling sum) over `period` bars. 100 when
+ * nothing fell in the window.
+ */
+export function mfi(bars: readonly ChartBar[], period: number): number[] {
+  const out = blank(bars.length);
+  const up: number[] = [];
+  const down: number[] = [];
+  bars.forEach((bar, index) => {
+    const before = bars[index - 1];
+    const flow = typical(bar) * bar.tickVolume;
+    const change = before === undefined ? 0 : typical(bar) - typical(before);
+    up.push(change > 0 ? flow : 0);
+    down.push(change < 0 ? flow : 0);
+  });
+  for (let index = period; index < bars.length; index += 1) {
+    let rise = 0;
+    let fall = 0;
+    for (let back = index - period + 1; back <= index; back += 1) {
+      rise += up[back] as number;
+      fall += down[back] as number;
+    }
+    out[index] = fall === 0 ? (rise === 0 ? Number.NaN : 100) : 100 - 100 / (1 + rise / fall);
+  }
+  return out;
+}
+
+/**
+ * Chaikin Money Flow: where each close stands inside its bar, from −1 at the
+ * low to +1 at the high, weighted by volume and averaged over `period` bars.
+ * A bar with no range counts as zero.
+ */
+export function cmf(bars: readonly ChartBar[], period: number): number[] {
+  const out = blank(bars.length);
+  const flow = bars.map((bar) => {
+    const range = bar.high - bar.low;
+    return range > 0 ? (((bar.close - bar.low) - (bar.high - bar.close)) / range) * bar.tickVolume : 0;
+  });
+  for (let index = period - 1; index < bars.length; index += 1) {
+    let money = 0;
+    let volume = 0;
+    for (let back = index - period + 1; back <= index; back += 1) {
+      money += flow[back] as number;
+      volume += (bars[back] as ChartBar).tickVolume;
+    }
+    out[index] = volume > 0 ? money / volume : Number.NaN;
+  }
+  return out;
+}

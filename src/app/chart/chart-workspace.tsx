@@ -667,7 +667,8 @@ export function ChartWorkspace({
           >
             <StudyMenu
               studies={studies}
-              onAdd={(kind) => setStudies((list) => addStudy(list, kind))}
+              // On D1 a VWAP of one day is one candle: it starts from the week there.
+              onAdd={(kind) => setStudies((list) => addStudy(list, kind, kind === "vwap" && view === "D1" ? { anchor: 2 } : {}))}
               onClear={() => setStudies(() => [])}
             />
           </Popover>
@@ -809,6 +810,7 @@ export function ChartWorkspace({
           ref={chartApi}
           bars={bars}
           drawn={drawn}
+          restart={restart}
           dataKey={loaded?.key ?? ""}
           digits={digits}
           intraday={intraday}
@@ -897,7 +899,7 @@ export function ChartWorkspace({
   );
 }
 
-const GROUP_ORDER: readonly StudyGroup[] = ["averages", "channels", "trend", "oscillators", "strength", "levels"];
+const GROUP_ORDER: readonly StudyGroup[] = ["averages", "channels", "trend", "oscillators", "strength", "volume", "levels"];
 
 /** The list an indicator is added from: searched by name, grouped by what the indicators are for. */
 function StudyMenu({ studies, onAdd, onClear }: { studies: readonly StudyInstance[]; onAdd: (kind: StudyKind) => void; onClear: () => void }) {
@@ -964,8 +966,9 @@ function StudyMenu({ studies, onAdd, onClear }: { studies: readonly StudyInstanc
       <div className="study-foot">
         {full !== null && <p className="warn">{full}</p>}
         <p>
-          Индикаторы помогают читать график; настройки и цвет — в значке рядом с названием на графике. Объёмных индикаторов (Volume,
-          OBV, VWAP) нет: график пока не получает объём.
+          Индикаторы помогают читать график; настройки и цвет — в значке рядом с названием на графике. Объём здесь тиковый: сколько
+          раз менялась цена на сервере брокера, а не сколько куплено. В проверке проекта на долларовых парах (ТЗ 17.34) он не показал,
+          куда пара пойдёт дальше.
         </p>
         {studies.length > 0 && (
           <button type="button" className="button secondary small" onClick={onClear}>
@@ -1080,6 +1083,20 @@ function StudyRow({
 function ParamField({ spec, value, onCommit }: { spec: StudyParam; value: number; onCommit: (value: number) => void }) {
   const [draft, setDraft] = useState(String(value));
   useEffect(() => setDraft(String(value)), [value]);
+  if (spec.choices !== undefined) {
+    return (
+      <label className="st-field wide">
+        <span>{spec.label}</span>
+        <select value={value} onChange={(event) => onCommit(Number(event.target.value))}>
+          {spec.choices.map((choice) => (
+            <option key={choice.value} value={choice.value}>
+              {choice.label}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
+  }
   return (
     <label className="st-field">
       <span>{spec.label}</span>
