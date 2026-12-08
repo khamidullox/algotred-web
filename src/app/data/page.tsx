@@ -1,8 +1,10 @@
 import {
+  CHART_ONLY_TIMEFRAMES,
   ConfigError,
   loadConfig,
   symbolNames,
   TIMEFRAMES,
+  type AnyTimeframe,
   type Config,
 } from "../../config";
 import { formatInZone } from "../../data/time";
@@ -10,13 +12,16 @@ import { listSeriesFiles } from "../_lib/data-store";
 import { defaultLiveDir, getLiveSeries } from "../_lib/live-series";
 import { DataWorkspace } from "./data-workspace";
 
+/** The timeframes the indicator passes on: M5 and M1 since its version 1.40 (TZ 17.59). */
+const LIVE_TIMEFRAMES: readonly AnyTimeframe[] = [...TIMEFRAMES, ...CHART_ONLY_TIMEFRAMES];
+
 /** What the MT5 indicator has passed on for the charts (TZ 17.52), series by series. */
 function LiveStatus({ config }: { config: Config }) {
   const dir = defaultLiveDir();
   const zone = config.brokerTimeZone;
   const rows = symbolNames(config).map((symbol) => ({
     symbol,
-    cells: TIMEFRAMES.map((timeframe) => getLiveSeries(dir, symbol, timeframe, zone)),
+    cells: LIVE_TIMEFRAMES.map((timeframe) => getLiveSeries(dir, symbol, timeframe, zone)),
   }));
   const any = rows.some((row) => row.cells.some((cell) => cell !== null && cell.bars.length > 0));
   return (
@@ -26,14 +31,14 @@ function LiveStatus({ config }: { config: Config }) {
         <>
           <p className="note">
             Последняя закрытая свеча, которую передал индикатор, по времени сервера. Графики показывают эти свечи после конца
-            данных проекта; бэктесты и проверка данных их не используют.
+            данных проекта; бэктесты и проверка данных их не используют. M5 и M1 передаёт версия 1.40 и новее, M1 — только за последний месяц.
           </p>
           <div className="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>Инструмент</th>
-                  {TIMEFRAMES.map((timeframe) => (
+                  {LIVE_TIMEFRAMES.map((timeframe) => (
                     <th key={timeframe}>{timeframe}</th>
                   ))}
                 </tr>
@@ -45,8 +50,8 @@ function LiveStatus({ config }: { config: Config }) {
                     {row.cells.map((cell, index) => {
                       const last = cell?.bars.at(-1);
                       return (
-                        <td key={TIMEFRAMES[index]} className={last === undefined ? "muted" : undefined}>
-                          {last === undefined ? "нет" : formatInZone(last.time, zone, TIMEFRAMES[index] === "D1" ? "dd.LL.yyyy" : "dd.LL.yyyy HH:mm")}
+                        <td key={LIVE_TIMEFRAMES[index]} className={last === undefined ? "muted" : undefined}>
+                          {last === undefined ? "нет" : formatInZone(last.time, zone, LIVE_TIMEFRAMES[index] === "D1" ? "dd.LL.yyyy" : "dd.LL.yyyy HH:mm")}
                         </td>
                       );
                     })}

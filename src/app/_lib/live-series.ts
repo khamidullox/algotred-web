@@ -5,7 +5,7 @@
 // project's own export files in the data folder.
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import type { Timeframe } from "../../config";
+import type { AnyTimeframe } from "../../config";
 import { decodeMt5File, Mt5CsvFormatError, parseMt5Csv } from "../../data/mt5-csv";
 import { createServerTimeConverter } from "../../data/time";
 import type { Bar } from "../../data/types";
@@ -35,7 +35,7 @@ const cache = new Map<string, { key: string; series: LiveSeries }>();
  * again only when it has changed. A file that cannot be read at this moment
  * (the terminal is writing it) gives the last good reading.
  */
-export function getLiveSeries(dir: string | null, symbol: string, timeframe: Timeframe, zone: string): LiveSeries | null {
+export function getLiveSeries(dir: string | null, symbol: string, timeframe: AnyTimeframe, zone: string): LiveSeries | null {
   if (dir === null) return null;
   // Symbol names of the config are letters and digits only: they cannot leave the folder.
   if (!/^[A-Za-z0-9]{1,16}$/.test(symbol)) return null;

@@ -77,7 +77,7 @@ export function GET(request: Request): Response {
   // The holdout set is not shown at all (TZ section 6, decision of 2026-11-17).
   // The boundary comes from the validated D1/H1/M15 files only. After the end
   // of the project's data the candles the MT5 indicator passed on are shown
-  // (TZ 17.52); M1 and M5 have none.
+  // (TZ 17.52); M1 and M5 since the indicator's version 1.40 (TZ 17.59).
   let holdout: { start: number; end: number } | null = null;
   const report = getValidationReport(config);
   if (report.commonRange !== null) {
@@ -88,7 +88,7 @@ export function GET(request: Request): Response {
       if (!(error instanceof SplitError)) throw error;
     }
   }
-  const live = chartOnly ? null : (getLiveSeries(defaultLiveDir(), symbol, timeframe as Timeframe, zone)?.bars ?? null);
+  const live = getLiveSeries(defaultLiveDir(), symbol, timeframe as AnyTimeframe, zone)?.bars ?? null;
   const span = chartSpan(source, live, holdout);
   const visible: BarSource = span.source;
   const total = visible.count;

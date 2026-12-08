@@ -4,7 +4,9 @@ import { useCallback, useEffect, useImperativeHandle, useRef, useState, type CSS
 import type * as LW from "lightweight-charts";
 import type { ChartBar, ChartOrder, ChartTrade, NewsItem } from "../_lib/api-types";
 import { barAtOrBefore, exitBarIndex, lanes, withGaps, type Segment, type SwingLevel } from "../_lib/chart-math";
-import { linePoints, type ChartType, type Drawing, type ScaleMode, type StudyOutput } from "../_lib/chart-studies";
+import { drawTool, makeDrawing, pointCount, type DrawKind, type DrawPoint, type Drawing, type Px } from "../_lib/chart-drawings";
+import { linePoints, type ChartType, type ScaleMode, type StudyOutput } from "../_lib/chart-studies";
+import { DrawingLayer, type Pick } from "./drawing-layer";
 
 export interface Focus {
   /** UTC seconds to centre the view on. */
@@ -14,7 +16,7 @@ export interface Focus {
 }
 
 /** What a click on the chart draws. */
-export type Tool = "none" | "level" | "segment";
+export type Tool = "none" | DrawKind;
 
 export interface ProChartHandle {
   /** The chart as a picture, as it is on screen now; null before the chart is built. */
@@ -93,10 +95,6 @@ const EXIT_LABELS: Record<ChartTrade["exitReason"], string> = {
   breakeven: "безубыток",
 };
 
-const TOOL_HINTS: Readonly<Record<Exclude<Tool, "none">, readonly [string, string]>> = {
-  level: ["Кликните по графику: линия встанет на эту цену. Esc — отмена.", ""],
-  segment: ["Кликните первую точку отрезка. Esc — отмена.", "Теперь кликните вторую точку."],
-};
 
 /**
  * TradingView-like chart on lightweight-charts: the price as candles, bars, a
@@ -128,15 +126,24 @@ export function ProChart(props: {
   /** Economic calendar releases to flag above the candles. */
   news: readonly NewsItem[];
   drawings: readonly Drawing[];
+  /** The drawing whose handles are shown; null when none. */
+  selected: string | null;
+  drawingsHidden: boolean;
   tool: Tool;
   focus: Focus | null;
   /** What stands in the corner of each pane: the price pane first, then the indicators' panes. */
   legends: readonly ReactNode[];
   onDraw: (drawing: Drawing) => void;
+  /** A drawing moved, reshaped or retyped. */
+  onChange: (drawing: Drawing) => void;
+  onSelect: (id: string | null) => void;
+  /** Stands over the top of the chart: the bar of the selected drawing. */
+  children?: ReactNode;
   onHover: (index: number | null) => void;
   onEdge: (side: "older" | "newer") => void;
 }) {
-  const { bars, drawn, restart, dataKey, digits, intraday, type, scale, grid, magnet, plots, trades, orders, news, drawings, tool, focus, legends } = props;
+  const { bars, drawn, restart, dataKey, digits, intraday, type, scale, grid, magnet, plots, trades, orders, news, drawings, selected, drawingsHidden, tool, focus, legends } =
+    props;
   const container = useRef<HTMLDivElement>(null);
   const library = useRef<typeof LW | null>(null);
   const chartRef = useRef<LW.IChartApi | null>(null);
@@ -144,12 +151,11 @@ export function ProChart(props: {
   const mainFamily = useRef<Family | null>(null);
   const markersRef = useRef<LW.ISeriesMarkersPluginApi<LW.Time> | null>(null);
   const extras = useRef<LW.ISeriesApi<LW.SeriesType>[]>([]);
-  const priceLines = useRef<LW.IPriceLine[]>([]);
-  const preview = useRef<LW.ISeriesApi<"Line"> | null>(null);
-  /** True while the preview of a segment is being redrawn. */
-  const drawingPreview = useRef(false);
-  /** The first point of a segment that waits for its second one. */
-  const pending = useRef<{ time: number; serverTime: number; price: number } | null>(null);
+  const [layer] = useState(() => new DrawingLayer());
+  /** The clicks of a drawing being placed. */
+  const draft = useRef<DrawPoint[]>([]);
+  /** A drawing taken by the mouse: what was taken, where, and what it was before. */
+  const drag = useRef<{ pick: Pick; start: { logical: number; price: number }; original: Drawing; next: Drawing | null } | null>(null);
   const indexByTime = useRef(new Map<number, number>());
   const shown = useRef<{ key: string; firstServerTime: number } | null>(null);
   const appliedFocus = useRef<number | null>(null);
@@ -160,7 +166,10 @@ export function ProChart(props: {
   const [problem, setProblem] = useState<string | null>(null);
   /** Counts the main series made so far: the person's lines are put back on a new one. */
   const [mainVersion, setMainVersion] = useState(0);
-  const [waiting, setWaiting] = useState(false);
+  /** Clicks placed of the drawing being made: picks the hint. */
+  const [placed, setPlaced] = useState(0);
+  /** A text note being typed: where it stands and which note it is (null for a new one). */
+  const [typing, setTyping] = useState<{ at: Px; point: DrawPoint; id: string | null; text: string } | null>(null);
   /** Where each pane starts, px from the top of the chart: the legends are put there. */
   const [tops, setTops] = useState<readonly number[]>([0]);
   const scheme = useColorScheme();
@@ -178,12 +187,11 @@ export function ProChart(props: {
     setTops((now) => (now.length === next.length && now.every((value, index) => value === next[index]) ? now : next));
   }, []);
 
-  const dropPreview = useCallback(() => {
-    pending.current = null;
-    setWaiting(false);
-    if (preview.current !== null) chartRef.current?.removeSeries(preview.current);
-    preview.current = null;
-  }, []);
+  const dropDraft = useCallback(() => {
+    draft.current = [];
+    setPlaced(0);
+    layer.setDraft(null);
+  }, [layer]);
 
   useImperativeHandle(props.ref, () => ({ screenshot: () => chartRef.current?.takeScreenshot() ?? null }), []);
 
@@ -213,64 +221,130 @@ export function ProChart(props: {
         window.setTimeout(measure, 0);
       };
       element.addEventListener("pointerup", onRelease);
+      /** A point of the price pane as a moment and a price: on a bar, and with the magnet on at its nearest price. */
+      const snap = (point: Px): DrawPoint | null => {
+        const found = layer.fromScreen(point);
+        if (found === null) return null;
+        const logical = Math.round(found.logical);
+        const now = latest.current;
+        let price = found.price;
+        const bar = now.bars[logical];
+        if (now.magnet && bar !== undefined) {
+          price = [bar.open, bar.high, bar.low, bar.close].reduce((best, value) => (Math.abs(value - found.price) < Math.abs(best - found.price) ? value : best));
+        }
+        return { time: layer.timeOf(logical), price };
+      };
+      const local = (event: { clientX: number; clientY: number }): Px => {
+        const box = element.getBoundingClientRect();
+        return { x: event.clientX - box.left, y: event.clientY - box.top };
+      };
       chart.subscribeCrosshairMove((param) => {
         const index = typeof param.time === "number" ? indexByTime.current.get(param.time) : undefined;
         latest.current.onHover(index ?? null);
-        // The segment being drawn follows the pointer from its first point.
-        // Giving a series its data moves the crosshair again and calls this
-        // very function: the guard stops the second call, or the chart loops.
-        const start = pending.current;
-        const main = mainRef.current;
-        if (drawingPreview.current || start === null || main === null || param.point === undefined || typeof param.time !== "number") return;
-        if ((param.paneIndex ?? 0) !== 0 || param.time === start.serverTime) return;
-        const price = main.coordinateToPrice(param.point.y);
-        if (price === null) return;
-        const points = [
-          { time: start.serverTime as Time, value: start.price },
-          { time: param.time as Time, value: price },
-        ].sort((a, b) => a.time - b.time);
-        drawingPreview.current = true;
-        try {
-          preview.current ??= chart.addSeries(lw.LineSeries, {
-            color: cssVar("--accent"),
-            lineWidth: 1,
-            lineStyle: lw.LineStyle.Dashed,
-            priceLineVisible: false,
-            lastValueVisible: false,
-            crosshairMarkerVisible: false,
-            autoscaleInfoProvider: () => null,
-          });
-          preview.current.setData(points);
-        } finally {
-          drawingPreview.current = false;
-        }
+        // The drawing being placed follows the pointer from its last click.
+        const kind = latest.current.tool;
+        if (kind === "none" || param.point === undefined || (param.paneIndex ?? 0) !== 0) return;
+        layer.setDraft({ kind, points: draft.current, pointer: snap(param.point) });
       });
-      chart.subscribeClick((param) => {
+      // Clicks are told from drags here, not by the chart: it takes a second click within half a
+      // second as a double click and drops it, and quick clicks are how points are placed.
+      const onTap = (point: Px): void => {
         const now = latest.current;
-        const main = mainRef.current;
-        if (now.tool === "none" || main === null || param.point === undefined || (param.paneIndex ?? 0) !== 0) return;
-        const raw = main.coordinateToPrice(param.point.y);
-        if (raw === null) return;
-        const price = Number(raw.toFixed(now.digits));
-        if (now.tool === "level") {
-          now.onDraw({ kind: "level", price });
+        const pane = chart.panes()[0];
+        if (pane === undefined || point.y < 0 || point.y > pane.getHeight() || point.x < 0 || point.x > chart.timeScale().width()) return;
+        if (now.tool === "none") {
+          now.onSelect(layer.pick(point)?.id ?? null);
           return;
         }
-        const index = typeof param.time === "number" ? indexByTime.current.get(param.time) : undefined;
-        const bar = index === undefined ? undefined : now.bars[index];
-        if (bar === undefined) return;
-        const start = pending.current;
-        if (start === null) {
-          pending.current = { time: bar.time, serverTime: bar.serverTime, price };
-          setWaiting(true);
-        } else if (start.time !== bar.time) {
-          const [from, to] = [{ time: start.time, price: start.price }, { time: bar.time, price }].sort((a, b) => a.time - b.time) as [
-            { time: number; price: number },
-            { time: number; price: number },
-          ];
-          now.onDraw({ kind: "segment", from, to });
+        const placed = snap(point);
+        if (placed === null) return;
+        const points = [...draft.current, placed];
+        if (points.length < pointCount(now.tool)) {
+          draft.current = points;
+          setPlaced(points.length);
+          return;
         }
-      });
+        // Two clicks on one spot make no line: the second one is taken again.
+        if (points.length >= 2 && points.every((item) => item.time === points[0]?.time && item.price === points[0]?.price)) return;
+        draft.current = [];
+        setPlaced(0);
+        layer.setDraft(null);
+        if (now.tool === "text") setTyping({ at: point, point: placed, id: null, text: "" });
+        else now.onDraw(makeDrawing(now.tool, points, now.digits));
+      };
+      // A double click on a note opens its text.
+      const onDouble = (event: MouseEvent): void => {
+        const now = latest.current;
+        if (now.tool !== "none") return;
+        const point = local(event);
+        const hit = layer.pick(point);
+        const note = hit === null ? undefined : now.drawings.find((item) => item.id === hit.id && item.kind === "text");
+        if (note !== undefined) setTyping({ at: point, point: note.points[0] as DrawPoint, id: note.id, text: note.text });
+      };
+      let press: { x: number; y: number; at: number } | null = null;
+
+      // Taking a drawing with the mouse moves it, or one of its points: the chart does not scroll meanwhile.
+      const onDown = (event: PointerEvent): void => {
+        const now = latest.current;
+        if (event.button !== 0) return;
+        const point = local(event);
+        press = { ...point, at: event.timeStamp };
+        if (now.tool !== "none") return;
+        const hit = layer.pick(point);
+        const start = hit === null ? null : layer.fromScreen(point);
+        const original = hit === null ? undefined : now.drawings.find((item) => item.id === hit.id);
+        if (hit === null || start === null || original === undefined) return;
+        drag.current = { pick: hit, start, original, next: null };
+        if (now.selected !== hit.id) now.onSelect(hit.id);
+      };
+      const block = (event: Event): void => {
+        if (drag.current !== null) event.stopPropagation();
+      };
+      const onMove = (event: PointerEvent): void => {
+        const taken = drag.current;
+        if (taken === null) return;
+        const found = layer.fromScreen(local(event));
+        if (found === null) return;
+        const { original, pick, start } = taken;
+        const round = (price: number): number => Number(price.toFixed(latest.current.digits));
+        let points: DrawPoint[];
+        if (pick.part === "body") {
+          const shift = Math.round(found.logical - start.logical);
+          const rise = found.price - start.price;
+          points = original.points.map((item) => ({
+            time: original.kind === "level" ? item.time : layer.timeOf(layer.logicalOf(item.time) + shift),
+            price: original.kind === "vline" ? item.price : round(item.price + rise),
+          }));
+        } else {
+          const index = pick.part;
+          const moved = snap(local(event));
+          if (moved === null) return;
+          points = original.points.map((item, k) => (k === index ? { time: moved.time, price: round(moved.price) } : item));
+          if (points.length >= 2 && points[0]?.time === points[1]?.time && points[0]?.price === points[1]?.price) return;
+        }
+        taken.next = { ...original, points };
+        layer.setMoving(taken.next);
+      };
+      const onUp = (event: PointerEvent): void => {
+        const pressed = press;
+        press = null;
+        const taken = drag.current;
+        drag.current = null;
+        if (taken !== null) {
+          if (taken.next === null) layer.setMoving(null);
+          else latest.current.onChange(taken.next);
+        }
+        if (pressed === null || event.type !== "pointerup" || taken?.next != null) return;
+        const point = local(event);
+        if (Math.hypot(point.x - pressed.x, point.y - pressed.y) <= 4 && event.timeStamp - pressed.at < 700) onTap(point);
+      };
+      element.addEventListener("pointerdown", onDown, true);
+      element.addEventListener("dblclick", onDouble);
+      element.addEventListener("mousedown", block, true);
+      element.addEventListener("touchstart", block, { capture: true });
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
       chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
         if (range === null || quiet.current) return;
         const count = latest.current.bars.length;
@@ -283,15 +357,21 @@ export function ProChart(props: {
       cleanup = () => {
         observer.disconnect();
         element.removeEventListener("pointerup", onRelease);
+        element.removeEventListener("pointerdown", onDown, true);
+        element.removeEventListener("dblclick", onDouble);
+        element.removeEventListener("mousedown", block, true);
+        element.removeEventListener("touchstart", block, { capture: true });
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         chart.remove();
         chartRef.current = null;
         mainRef.current = null;
         mainFamily.current = null;
         markersRef.current = null;
-        preview.current = null;
-        pending.current = null;
+        draft.current = [];
+        drag.current = null;
         extras.current = [];
-        priceLines.current = [];
         // A chart built anew (the page's code was reloaded while it was open) is drawn from the start.
         shown.current = null;
         setReady(false);
@@ -301,7 +381,7 @@ export function ProChart(props: {
       disposed = true;
       cleanup?.();
     };
-  }, [measure]);
+  }, [measure, layer]);
 
   // Colours follow the theme of the page; the grid, the scale and the crosshair follow the person's settings.
   useEffect(() => {
@@ -361,7 +441,7 @@ export function ProChart(props: {
       mainRef.current = made;
       mainFamily.current = family;
       markersRef.current = lw.createSeriesMarkers(made, []);
-      priceLines.current = [];
+      made.attachPrimitive(layer);
       setMainVersion((now) => now + 1);
     }
     const main = mainRef.current as MainSeries;
@@ -394,6 +474,7 @@ export function ProChart(props: {
     chart.applyOptions({ timeScale: { timeVisible: intraday } });
     const at = (index: number): Time => (bars[index] as ChartBar).serverTime as Time;
     indexByTime.current = new Map(bars.map((bar, index) => [bar.serverTime, index]));
+    layer.setTimes(bars.map((bar) => bar.time));
     try {
       if (family === "candles" || family === "bars") {
         (main as LW.ISeriesApi<"Candlestick">).setData(
@@ -651,23 +732,6 @@ export function ProChart(props: {
       markers.sort((a, b) => (a.time as number) - (b.time as number));
       markersRef.current?.setMarkers(markers);
 
-      // Segments the person drew. One that starts or ends outside the loaded
-      // bars is drawn up to the edge, at the price its line has there.
-      for (const drawing of drawings) {
-        if (drawing.kind !== "segment") continue;
-        const { from: start, to: end } = drawing;
-        if (end.time < first.time || start.time > last.time) continue;
-        const priceAt = (time: number): number => start.price + ((end.price - start.price) * (time - start.time)) / (end.time - start.time);
-        const from = start.time < first.time ? 0 : indexOf(start.time);
-        const to = end.time > last.time ? bars.length - 1 : indexOf(end.time);
-        if (to <= from) continue;
-        const series = chart.addSeries(lw.LineSeries, { color: accent, lineWidth: 2, ...quietLine, autoscaleInfoProvider: () => null });
-        series.setData([
-          { time: at(from), value: start.time < first.time ? priceAt(first.time) : start.price },
-          { time: at(to), value: end.time > last.time ? priceAt(last.time) : end.price },
-        ]);
-        extras.current.push(series);
-      }
     } else {
       markersRef.current?.setMarkers([]);
     }
@@ -695,7 +759,7 @@ export function ProChart(props: {
       window.cancelAnimationFrame(frame);
       window.clearTimeout(release);
     };
-  }, [ready, scheme, bars, drawn, restart, dataKey, digits, intraday, type, plots, trades, orders, news, drawings, measure]);
+  }, [ready, scheme, bars, drawn, restart, dataKey, digits, intraday, type, plots, trades, orders, news, measure, layer]);
 
   // Centre on a requested moment once its bar is loaded.
   useEffect(() => {
@@ -714,24 +778,33 @@ export function ProChart(props: {
     return () => window.clearTimeout(release);
   }, [ready, focus, bars]);
 
-  // Horizontal lines drawn by the person.
+  // The person's drawings: a moved one is shown from the saved list again once it is saved.
   useEffect(() => {
-    const main = mainRef.current;
-    const lw = library.current;
-    if (!ready || main === null || lw === null) return;
-    for (const priceLine of priceLines.current) main.removePriceLine(priceLine);
-    const color = cssVar("--accent");
-    priceLines.current = drawings
-      .filter((drawing) => drawing.kind === "level")
-      .map((drawing) =>
-        main.createPriceLine({ price: drawing.price, color, lineWidth: 1, lineStyle: lw.LineStyle.Solid, axisLabelVisible: true, title: "" }),
-      );
-  }, [ready, drawings, scheme, mainVersion]);
+    layer.setMoving(null);
+    layer.setState({ drawings, selected, hidden: drawingsHidden, digits });
+  }, [layer, drawings, selected, drawingsHidden, digits, scheme, mainVersion]);
 
-  // A segment left half drawn does not outlive its tool or its chart.
-  useEffect(() => dropPreview, [tool, dataKey, drawings, dropPreview]);
+  // A drawing left half placed does not outlive its tool or its chart.
+  useEffect(() => dropDraft, [tool, dataKey, dropDraft]);
 
-  const hint = tool === "none" ? null : TOOL_HINTS[tool][waiting ? 1 : 0] || TOOL_HINTS[tool][0];
+  // Enter closes the field, and the field's blur on the way out must not save the note twice.
+  const typingNow = useRef(typing);
+  typingNow.current = typing;
+  const commitNote = (text: string): void => {
+    const note = typingNow.current;
+    typingNow.current = null;
+    setTyping(null);
+    if (note === null) return;
+    const clean = text.trim();
+    if (note.id === null) {
+      if (clean !== "") props.onDraw(makeDrawing("text", [note.point], digits, undefined, clean));
+      return;
+    }
+    const old = drawings.find((item) => item.id === note.id);
+    if (old !== undefined && clean !== "" && clean !== old.text) props.onChange({ ...old, text: makeDrawing("text", [note.point], digits, undefined, clean).text });
+  };
+
+  const hint = tool === "none" || typing !== null ? null : `${drawTool(tool).steps[placed] ?? ""} Esc — отмена.`;
   return (
     <div className={tool === "none" ? "pro-chart-wrap" : "pro-chart-wrap drawing"} style={{ "--own-panes": ownPanes } as CSSProperties}>
       {problem !== null && <p className="note bad">{problem}</p>}
@@ -749,6 +822,26 @@ export function ProChart(props: {
         <p className="tool-hint" role="status">
           {hint}
         </p>
+      )}
+      {hint === null && props.children}
+      {typing !== null && (
+        <input
+          className="note-input"
+          style={{ left: typing.at.x, top: typing.at.y }}
+          aria-label="Текст надписи"
+          placeholder="Текст надписи, Enter"
+          maxLength={120}
+          defaultValue={typing.text}
+          autoFocus
+          onKeyDown={(event) => {
+            if (event.key === "Enter") commitNote(event.currentTarget.value);
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setTyping(null);
+            }
+          }}
+          onBlur={(event) => commitNote(event.currentTarget.value)}
+        />
       )}
     </div>
   );

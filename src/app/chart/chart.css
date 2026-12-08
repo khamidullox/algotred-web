@@ -790,3 +790,86 @@ main:has(.terminal) {
   margin-right: 6px;
   border-radius: 50%;
 }
+
+/* ---- Drawing tools (TZ 17.59) ------------------------------------------- */
+
+/* The last tool chosen and the arrow that opens the list of all of them. */
+.tv-split {
+  display: inline-flex;
+  align-items: center;
+}
+
+.tv-btn.tv-more {
+  width: 18px;
+  padding: 0;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.tv-group + .tv-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.tv-head {
+  margin: 6px 10px 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  text-transform: uppercase;
+}
+
+/* The bar of the selected drawing, over the top of the chart. */
+.draw-bar {
+  position: absolute;
+  top: 8px;
+  right: 72px;
+  z-index: 6;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  max-width: calc(100% - 84px);
+  padding: 4px 4px 4px 10px;
+  font-size: 0.84rem;
+  color: var(--text);
+  background: #0d131a;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 45%);
+}
+
+.draw-kind {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.draw-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.draw-bar .st-color {
+  width: 16px;
+  height: 16px;
+}
+
+/* The field a text note is typed into, where it will stand. */
+.note-input {
+  position: absolute;
+  z-index: 7;
+  width: 220px;
+  max-width: calc(100% - 16px);
+  padding: 5px 8px;
+  font: inherit;
+  font-size: 0.86rem;
+  color: var(--text);
+  background: #0d131a;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  outline: none;
+  transform: translateY(-50%);
+}

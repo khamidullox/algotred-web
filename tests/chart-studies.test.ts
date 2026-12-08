@@ -13,7 +13,6 @@ import {
   MAX_PANES,
   MAX_STUDIES,
   nextColor,
-  parseDrawings,
   parseSetup,
   restartIndex,
   STUDIES,
@@ -391,28 +390,5 @@ describe("parseSetup", () => {
 
   it("knows every indicator of the catalogue by its kind", () => {
     for (const definition of STUDIES) expect(studyDefinition(definition.kind)).toBe(definition);
-  });
-});
-
-describe("parseDrawings", () => {
-  it("reads the old list of prices as horizontal lines", () => {
-    expect(parseDrawings('{"EURUSD":[1.1,1.2],"XAUUSD":[]}')).toEqual({
-      EURUSD: [
-        { kind: "level", price: 1.1 },
-        { kind: "level", price: 1.2 },
-      ],
-    });
-  });
-
-  it("keeps segments with two different moments and drops the rest", () => {
-    const segment = { kind: "segment", from: { time: 100, price: 1 }, to: { time: 200, price: 2 } };
-    const text = JSON.stringify({
-      EURUSD: [segment, { kind: "segment", from: { time: 100, price: 1 }, to: { time: 100, price: 2 } }, { kind: "level", price: "1" }, { kind: "arc" }, null],
-    });
-    expect(parseDrawings(text)).toEqual({ EURUSD: [segment] });
-  });
-
-  it("gives nothing for text that is not a list per instrument", () => {
-    for (const text of [null, "", "{", "[]", "5", "null"]) expect(parseDrawings(text), String(text)).toEqual({});
   });
 });

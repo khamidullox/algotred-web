@@ -55,6 +55,51 @@ const ICONS = {
       <circle cx="14.2" cy="3.8" r="1.9" />
     </>
   ),
+  ray: (
+    <>
+      <path d="M5.2 12.8L16.5 1.5" />
+      <circle cx="3.8" cy="14.2" r="1.9" />
+    </>
+  ),
+  xline: (
+    <>
+      <path d="M1.5 16.5l15-15" />
+      <circle cx="6.5" cy="11.5" r="1.7" {...FILL} />
+      <circle cx="11.5" cy="6.5" r="1.7" {...FILL} />
+    </>
+  ),
+  hray: (
+    <>
+      <path d="M6.2 9h10.3" />
+      <circle cx="3.9" cy="9" r="2.3" />
+    </>
+  ),
+  vline: (
+    <>
+      <path d="M9 1.5v4.7M9 11.8v4.7" />
+      <circle cx="9" cy="9" r="2.3" />
+    </>
+  ),
+  channel: (
+    <>
+      <path d="M1.5 10.5l10-7M6.5 14.5l10-7" />
+      <path d="M4 12.5l10-7" opacity="0.45" strokeDasharray="1.5 2" />
+    </>
+  ),
+  rect: (
+    <>
+      <rect x="3" y="4.5" width="12" height="9" rx="0.8" />
+      <rect x="3" y="4.5" width="12" height="9" rx="0.8" {...FILL} opacity="0.2" />
+    </>
+  ),
+  fib: <path d="M2 3h14M2 6.5h14M2 9.5h14M2 12h14M2 15h14M4.5 15L13.5 3" />,
+  ruler: (
+    <>
+      <path d="M2 12.5L12.5 2 16 5.5 5.5 16z" />
+      <path d="M5 9.5l1.6 1.6M7.5 7l1.6 1.6M10 4.5l1.6 1.6" />
+    </>
+  ),
+  text: <path d="M3.5 4h11M9 4v11M6.5 15h5" />,
   trash: <path d="M3 5h12M7 5V3h4v2M4.8 5l.8 10.5h6.8L13.2 5M7.6 8v4.6M10.4 8v4.6" />,
   sliders: (
     <>

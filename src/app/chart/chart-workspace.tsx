@@ -15,7 +15,6 @@ import {
   DEFAULT_SETUP,
   ensureStudy,
   GROUP_TITLES,
-  parseDrawings,
   parseSetup,
   restartIndex,
   SCALE_MODES,
@@ -29,14 +28,25 @@ import {
   updateStudy,
   withStrategyStudies,
   type ChartSetup,
-  type Drawing,
   type StudyGroup,
   type StudyInstance,
   type StudyKind,
   type StudyOutput,
   type StudyParam,
 } from "../_lib/chart-studies";
-import { Icon } from "./icons";
+import {
+  DRAW_COLOR_NAMES,
+  DRAW_COLORS,
+  DRAW_GROUP_TITLES,
+  DRAW_TOOLS,
+  drawTool,
+  MAX_DRAWINGS,
+  parseDrawings,
+  type DrawGroup,
+  type DrawKind,
+  type Drawing,
+} from "../_lib/chart-drawings";
+import { Icon, type IconName } from "./icons";
 import { Popover } from "./popover";
 import { NEWS_COLORS, ProChart, type Focus, type ProChartHandle, type Tool } from "./pro-chart";
 import { LevelsGuide, RunPanel } from "./run-panel";
@@ -51,6 +61,23 @@ const MAX_BARS = 60000;
 const SETUP_KEY = "algotred-chart-setup";
 const DRAWINGS_KEY = "algotred-chart-drawings";
 const OLD_LINES_KEY = "algotred-chart-lines";
+const HIDDEN_KEY = "algotred-chart-drawings-hidden";
+
+/** The picture of each drawing tool in the bar. */
+const DRAW_ICONS: Readonly<Record<DrawKind, IconName>> = {
+  segment: "segment",
+  ray: "ray",
+  line: "xline",
+  hray: "hray",
+  level: "level",
+  vline: "vline",
+  channel: "channel",
+  rect: "rect",
+  fib: "fib",
+  measure: "ruler",
+  text: "text",
+};
+const DRAW_GROUPS: readonly DrawGroup[] = ["lines", "shapes", "other"];
 
 interface Loaded {
   readonly key: string;
@@ -156,6 +183,10 @@ export function ChartWorkspace({
   /** True once the browser's copy has been read: nothing is saved over it before that. */
   const [restored, setRestored] = useState(false);
   const [tool, setTool] = useState<Tool>("none");
+  /** The tool the bar's drawing button takes up: the last one chosen from its list. */
+  const [lastTool, setLastTool] = useState<DrawKind>("segment");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [drawingsHidden, setDrawingsHidden] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [hover, setHover] = useState<number | null>(null);
   const [focus, setFocus] = useState<Focus | null>(null);
@@ -176,6 +207,7 @@ export function ChartWorkspace({
   useEffect(() => {
     setSetup(parseSetup(readStored(SETUP_KEY)));
     setAllDrawings(parseDrawings(readStored(DRAWINGS_KEY) ?? readStored(OLD_LINES_KEY)));
+    setDrawingsHidden(readStored(HIDDEN_KEY) === "true");
     setRestored(true);
   }, []);
   useEffect(() => {
@@ -184,18 +216,35 @@ export function ChartWorkspace({
   useEffect(() => {
     if (restored) store(DRAWINGS_KEY, allDrawings);
   }, [restored, allDrawings]);
-
-  // Esc puts the drawing tool down, then brings the chart back from the whole window.
   useEffect(() => {
-    if (tool === "none" && !expanded) return;
+    if (restored) store(HIDDEN_KEY, drawingsHidden);
+  }, [restored, drawingsHidden]);
+
+  // Esc puts the drawing tool down, then lets go of the selected drawing, then brings the
+  // chart back from the whole window. Delete removes the selected drawing.
+  useEffect(() => {
+    if (tool === "none" && !expanded && selected === null) return;
     const onKey = (event: KeyboardEvent): void => {
+      const target = event.target as HTMLElement | null;
+      if (target !== null && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA")) return;
+      if ((event.key === "Delete" || event.key === "Backspace") && selected !== null && tool === "none") {
+        event.preventDefault();
+        setAllDrawings((now) => {
+          const next: Record<string, Drawing[]> = {};
+          for (const [key, list] of Object.entries(now)) next[key] = list.filter((item) => item.id !== selected);
+          return next;
+        });
+        setSelected(null);
+        return;
+      }
       if (event.key !== "Escape" || document.querySelector(".tv-pop") !== null) return;
       if (tool !== "none") setTool("none");
+      else if (selected !== null) setSelected(null);
       else setExpanded(false);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [tool, expanded]);
+  }, [tool, expanded, selected]);
 
   // The page under a chart that fills the window does not scroll.
   useEffect(() => {
@@ -479,11 +528,27 @@ export function ChartWorkspace({
     setAllDrawings((now) => ({ ...now, [symbol]: [...change(now[symbol] ?? [])] }));
   const onDraw = useCallback(
     (drawing: Drawing) => {
-      setAllDrawings((now) => ({ ...now, [symbol]: [...(now[symbol] ?? []), drawing] }));
+      setAllDrawings((now) => ({ ...now, [symbol]: [...(now[symbol] ?? []), drawing].slice(-MAX_DRAWINGS) }));
       setTool("none");
+      setSelected(drawing.id);
     },
     [symbol],
   );
+  const onChangeDrawing = useCallback(
+    (drawing: Drawing) => setAllDrawings((now) => ({ ...now, [symbol]: (now[symbol] ?? []).map((item) => (item.id === drawing.id ? drawing : item)) })),
+    [symbol],
+  );
+  const chosen = drawings.find((item) => item.id === selected) ?? null;
+  // A drawing of another instrument is not selected here.
+  useEffect(() => {
+    if (selected !== null && !drawings.some((item) => item.id === selected)) setSelected(null);
+  }, [drawings, selected]);
+  const pickTool = (kind: DrawKind): void => {
+    setLastTool(kind);
+    setSelected(null);
+    setDrawingsHidden(false);
+    setTool(tool === kind ? "none" : kind);
+  };
 
   const saveImage = (): void => {
     const shot = chartApi.current?.screenshot();
@@ -571,19 +636,6 @@ export function ChartWorkspace({
     </>,
     ...inPanes.filter((item) => !item.hidden).map((item) => row(item, true)),
   ];
-
-  const toolButton = (name: Exclude<Tool, "none">, icon: "level" | "segment", label: string, title: string): ReactNode => (
-    <button
-      type="button"
-      className={tool === name ? "tv-btn icon on" : "tv-btn icon"}
-      title={title}
-      aria-label={label}
-      aria-pressed={tool === name}
-      onClick={() => setTool(tool === name ? "none" : name)}
-    >
-      <Icon name={icon} />
-    </button>
-  );
 
   return (
     <div className="terminal">
@@ -673,11 +725,78 @@ export function ChartWorkspace({
             />
           </Popover>
           <span className="tv-sep" />
-          {toolButton("level", "level", "Горизонтальная линия", "Горизонтальная линия: нажмите и кликните по графику")}
-          {toolButton("segment", "segment", "Отрезок по двум точкам", "Отрезок: нажмите и кликните две точки на графике")}
+          <span className="tv-split" role="group" aria-label="Рисование">
+            <button
+              type="button"
+              className={tool === lastTool ? "tv-btn icon on" : "tv-btn icon"}
+              title={`${drawTool(lastTool).title}: нажмите и кликните по графику`}
+              aria-label={drawTool(lastTool).title}
+              aria-pressed={tool === lastTool}
+              onClick={() => pickTool(lastTool)}
+            >
+              <Icon name={DRAW_ICONS[lastTool]} />
+            </button>
+            <Popover name="Все инструменты рисования" title="Инструменты рисования" buttonClass="tv-btn tv-more" button={<Icon name="chevron" size={12} />}>
+              {(close) => (
+                <div className="tv-list" role="group" aria-label="Инструменты рисования">
+                  {DRAW_GROUPS.map((group) => (
+                    <div key={group} className="tv-group">
+                      <p className="tv-head">{DRAW_GROUP_TITLES[group]}</p>
+                      {DRAW_TOOLS.filter((item) => item.group === group).map((item) => (
+                        <button
+                          key={item.kind}
+                          type="button"
+                          className={tool === item.kind ? "tv-item on" : "tv-item"}
+                          aria-pressed={tool === item.kind}
+                          onClick={() => {
+                            pickTool(item.kind);
+                            close();
+                          }}
+                        >
+                          <Icon name={DRAW_ICONS[item.kind]} />
+                          <span>{item.title}</span>
+                          {tool === item.kind && <Icon name="check" size={14} />}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                  <p className="tv-foot">
+                    Щелчок по линии выделяет её: тяните за кружки — меняется точка, за саму линию — она переносится целиком. Delete убирает
+                    выделенную, двойной щелчок по надписи меняет текст. Магнит из настроек вида прижимает точку к цене свечи.
+                  </p>
+                </div>
+              )}
+            </Popover>
+          </span>
+          <button
+            type="button"
+            className={drawingsHidden ? "tv-btn icon on" : "tv-btn icon"}
+            title={drawingsHidden ? "Показать линии" : "Скрыть линии"}
+            aria-label={drawingsHidden ? "Показать линии" : "Скрыть линии"}
+            aria-pressed={drawingsHidden}
+            disabled={drawings.length === 0}
+            onClick={() => {
+              setDrawingsHidden((now) => !now);
+              setSelected(null);
+            }}
+          >
+            <Icon name={drawingsHidden ? "eyeOff" : "eye"} />
+          </button>
           <Popover name={`Убрать линии: нарисовано ${drawings.length}`} title="Убрать линии" buttonClass="tv-btn icon" button={<Icon name="trash" />}>
             {(close) => (
               <div className="tv-list">
+                <button
+                  type="button"
+                  className="tv-item"
+                  disabled={chosen === null}
+                  onClick={() => {
+                    setDrawings((list) => list.filter((item) => item.id !== selected));
+                    setSelected(null);
+                    close();
+                  }}
+                >
+                  Убрать выделенную
+                </button>
                 <button type="button" className="tv-item" disabled={drawings.length === 0} onClick={() => setDrawings((list) => list.slice(0, -1))}>
                   Убрать последнюю линию
                 </button>
@@ -823,13 +942,54 @@ export function ChartWorkspace({
           orders={orders}
           news={news}
           drawings={drawings}
+          selected={selected}
+          drawingsHidden={drawingsHidden}
           tool={tool}
           focus={focus}
           legends={legends}
           onDraw={onDraw}
+          onChange={onChangeDrawing}
+          onSelect={setSelected}
           onHover={setHover}
           onEdge={onEdge}
-        />
+        >
+          {chosen !== null && !drawingsHidden && (
+            <div className="draw-bar" role="toolbar" aria-label={`Выделено: ${drawTool(chosen.kind).title}`}>
+              <span className="draw-kind" title={drawTool(chosen.kind).title}>
+                <Icon name={DRAW_ICONS[chosen.kind]} size={16} />
+              </span>
+              <span className="draw-colors" role="group" aria-label="Цвет">
+                {DRAW_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    className={color === chosen.color ? "st-color on" : "st-color"}
+                    style={{ background: color }}
+                    title={DRAW_COLOR_NAMES[color]}
+                    aria-label={DRAW_COLOR_NAMES[color]}
+                    aria-pressed={color === chosen.color}
+                    onClick={() => onChangeDrawing({ ...chosen, color })}
+                  />
+                ))}
+              </span>
+              <button
+                type="button"
+                className="tv-btn icon"
+                title="Убрать (Delete)"
+                aria-label="Убрать линию"
+                onClick={() => {
+                  setDrawings((list) => list.filter((item) => item.id !== chosen.id));
+                  setSelected(null);
+                }}
+              >
+                <Icon name="trash" size={16} />
+              </button>
+              <button type="button" className="tv-btn icon" title="Снять выделение (Esc)" aria-label="Снять выделение" onClick={() => setSelected(null)}>
+                <Icon name="close" size={16} />
+              </button>
+            </div>
+          )}
+        </ProChart>
         {newsHere.length > 0 && (
           <ul className="news-legend">
             {newsHere.map((item) => (

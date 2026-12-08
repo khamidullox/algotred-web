@@ -29,9 +29,12 @@
 //| On start each file is written from InpLiveFrom; after that only  |
 //| closed bars are appended. The project's own export files and its |
 //| backtests are not touched.                                       |
+//|                                                                  |
+//| Since 1.40 the charts also get M5 (from InpLiveFrom) and M1 (the |
+//| last InpLiveMinuteDays days only: a minute file grows fast).     |
 //+------------------------------------------------------------------+
 #property copyright   "algotred"
-#property version     "1.30"
+#property version     "1.40"
 #property description "Rsi2ReversionIndexD1: what the rule says today on the US indices."
 #property description "Shows the signal, the stop and the lot. Places no orders."
 #property indicator_chart_window
@@ -49,6 +52,7 @@ input bool   InpFeed          = true;   // Передавать данные н�
 input bool   InpLive          = true;   // Передавать свечи всех инструментов на графики сайта
 input string InpLiveSymbols   = "EURUSD,GBPUSD,USDJPY,AUDUSD,NZDUSD,USDCAD,USDCHF,XAUUSD,US500,US30,US2000"; // Инструменты для графиков сайта
 input datetime InpLiveFrom    = D'2026.10.01 00:00'; // Свечи для графиков начиная с даты
+input int    InpLiveMinuteDays = 31;    // M1 для графиков: сколько последних дней
 input int    InpFontSize      = 10;     // Размер шрифта
 input int    InpX             = 10;     // Отступ слева, точек
 input int    InpY             = 25;     // Отступ сверху, точек
@@ -147,7 +151,7 @@ string   g_feedSymbols = "";    // the "symbols" array of feed.json being put to
 
 //--- the candles for the site's charts (TZ 17.52): a series is one symbol on one timeframe
 #define LIVE_FOLDER     "algotred_live"
-#define LIVE_TF_COUNT   3
+#define LIVE_TF_COUNT   5
 #define DAILY_HEADER    "<DATE>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>\r\n"
 #define INTRADAY_HEADER "<DATE>\t<TIME>\t<OPEN>\t<HIGH>\t<LOW>\t<CLOSE>\t<TICKVOL>\t<VOL>\t<SPREAD>\r\n"
 string   g_liveSymbols[];
@@ -845,12 +849,21 @@ void ExportTrades(const string symbol, const MqlRates &bars[], const int closedC
 //+------------------------------------------------------------------+
 ENUM_TIMEFRAMES LiveTimeframe(const int k)
   {
-   return k == 0 ? PERIOD_D1 : (k == 1 ? PERIOD_H1 : PERIOD_M15);
+   return k == 0 ? PERIOD_D1 : (k == 1 ? PERIOD_H1 : (k == 2 ? PERIOD_M15 : (k == 3 ? PERIOD_M5 : PERIOD_M1)));
   }
 
 string LiveTimeframeName(const int k)
   {
-   return k == 0 ? "D1" : (k == 1 ? "H1" : "M15");
+   return k == 0 ? "D1" : (k == 1 ? "H1" : (k == 2 ? "M15" : (k == 3 ? "M5" : "M1")));
+  }
+
+// Where a whole file starts: InpLiveFrom, and for M1 no more than InpLiveMinuteDays back.
+datetime LiveStart(const int k)
+  {
+   if(LiveTimeframe(k) != PERIOD_M1)
+      return InpLiveFrom;
+   const datetime recent = TimeTradeServer() - (datetime)MathMax(1, InpLiveMinuteDays) * 86400;
+   return recent > InpLiveFrom ? recent : InpLiveFrom;
   }
 
 void BuildLiveList()
@@ -923,13 +936,14 @@ int ClosedRates(const string symbol, const ENUM_TIMEFRAMES timeframe, const date
    return closed;
   }
 
-// The whole file of a series from InpLiveFrom, under another name first and then moved into place.
+// The whole file of a series from LiveStart, under another name first and then moved into place.
 void LiveWriteFull(const int index)
   {
    const string symbol = g_liveSymbols[index / LIVE_TF_COUNT];
    const ENUM_TIMEFRAMES timeframe = LiveTimeframe(index % LIVE_TF_COUNT);
    MqlRates rates[];
-   const int closed = ClosedRates(symbol, timeframe, InpLiveFrom, rates);
+   const datetime start = LiveStart(index % LIVE_TF_COUNT);
+   const int closed = ClosedRates(symbol, timeframe, start, rates);
    if(closed < 0)
       return;
    const bool daily = timeframe == PERIOD_D1;
@@ -952,7 +966,7 @@ void LiveWriteFull(const int index)
       return;
      }
    g_liveWritten[index] = true;
-   g_liveLast[index]    = closed > 0 ? rates[closed - 1].time : InpLiveFrom - 1;
+   g_liveLast[index]    = closed > 0 ? rates[closed - 1].time : start - 1;
   }
 
 // The bars that closed since the last pass, added to the end of the file in one write.
@@ -1211,7 +1225,7 @@ void Refresh()
    AddLine(" ", COLOR_DIM);
    if(InpLive)
       AddLine("графики для сайта: " + IntegerToString(LiveReady()) + " из " + IntegerToString(ArraySize(g_liveLast)) +
-              " рядов (D1, H1, M15)", COLOR_DIM);
+              " рядов (D1, H1, M15, M5, M1)", COLOR_DIM);
    AddLine("Программа сделок не открывает и не закрывает.", COLOR_DIM);
    Render();
   }
