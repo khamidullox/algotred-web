@@ -5,6 +5,7 @@ import type { Config, SymbolName, Timeframe } from "../../config";
 import { readCalendar, type CalendarInput } from "../../data/calendar";
 import { allSeries, seriesFileName, seriesFilePath } from "../../data/files";
 import { readSeriesInput, type SeriesInput } from "../../data/load";
+import { splitCommonRange, SplitError } from "../../data/split";
 import type { SeriesId } from "../../data/types";
 import { validateData, type ValidationReport } from "../../data/validate";
 
@@ -104,4 +105,20 @@ export function getValidationReport(config: Config): ValidationReport {
   const report = validateData(config);
   reportCache = { key, report };
   return report;
+}
+
+/**
+ * The hidden holdout set [start, end), UTC ms, from the validated D1/H1/M15
+ * files; null when the split is unknown (TZ section 6). Charts never show it.
+ */
+export function getHoldoutRange(config: Config): { start: number; end: number } | null {
+  const report = getValidationReport(config);
+  if (report.commonRange === null) return null;
+  try {
+    const split = splitCommonRange(report.commonRange, config.brokerTimeZone, config.datasets);
+    return { start: split.holdout.start, end: split.holdout.end };
+  } catch (error) {
+    if (error instanceof SplitError) return null;
+    throw error;
+  }
 }

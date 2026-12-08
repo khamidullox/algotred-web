@@ -160,11 +160,17 @@ export function ChartWorkspace({
   symbols,
   timeframes,
   brokerTimeZone,
+  online = null,
 }: {
   symbols: readonly SymbolName[];
   /** File timeframes present per symbol, M1 and M5 included when exported. */
   timeframes: Readonly<Record<string, readonly AnyTimeframe[]>>;
   brokerTimeZone: string;
+  /**
+   * On the online site (TZ 17.60): when the computer last sent the candles.
+   * There are no news and no saved runs there: the calendar and the trades stay home.
+   */
+  online?: { readonly pushedAt: number; readonly maxBars: number } | null;
 }) {
   const [symbol, setSymbol] = useState<SymbolName>(symbols.includes("EURUSD") ? "EURUSD" : (symbols[0] as SymbolName));
   const [view, setView] = useState<ViewTimeframe>("H1");
@@ -193,7 +199,7 @@ export function ChartWorkspace({
   const focusToken = useRef(0);
   const chartApi = useRef<ProChartHandle>(null);
 
-  const [newsMode, setNewsMode] = useState<"none" | "HIGH" | "MODERATE">("HIGH");
+  const [newsMode, setNewsMode] = useState<"none" | "HIGH" | "MODERATE">(online === null ? "HIGH" : "none");
   const [news, setNews] = useState<readonly NewsItem[]>([]);
   const [newsProblem, setNewsProblem] = useState<string | null>(null);
 
@@ -374,11 +380,12 @@ export function ChartWorkspace({
   }, [symbols, timeframes]);
 
   useEffect(() => {
+    if (online !== null) return;
     fetch("/api/reports", { cache: "no-store" })
       .then(async (response) => (await response.json()) as RunSummary[] | ApiError)
       .then((body) => setRuns(Array.isArray(body) ? body : []))
       .catch(() => setRuns([]));
-  }, []);
+  }, [online]);
 
   useEffect(() => {
     if (runId === "") {
@@ -661,7 +668,9 @@ export function ChartWorkspace({
                     item === "H4"
                       ? "H4 собирается из H1 по времени сервера, как в MT5"
                       : !available
-                        ? `Нет выгрузки ${item} для ${symbol}: сохраните её из MT5 в папку данных`
+                        ? online === null
+                          ? `Нет выгрузки ${item} для ${symbol}: сохраните её из MT5 в папку данных`
+                          : `Свечей ${item} для ${symbol} компьютер не присылал: их пишет индикатор MetaTrader с версии 1.40`
                         : undefined
                   }
                   onClick={() => setView(item)}
@@ -817,6 +826,7 @@ export function ChartWorkspace({
             )}
           </Popover>
           <span className="tv-sep" />
+          {online === null && (
           <select
             className="tv-select"
             aria-label="Новости на графике"
@@ -828,6 +838,8 @@ export function ChartWorkspace({
             <option value="HIGH">Новости: важные</option>
             <option value="MODERATE">Новости: важные и средние</option>
           </select>
+          )}
+          {online === null && (
           <select
             className="tv-select tv-run"
             aria-label="Сделки стратегии"
@@ -856,6 +868,7 @@ export function ChartWorkspace({
               </optgroup>
             ))}
           </select>
+          )}
           <span className="tv-space" />
           <span className="tv-loading" role="status">
             {loading ? "Загружаю…" : ""}
@@ -1015,14 +1028,16 @@ export function ChartWorkspace({
           {trades.length > 0 &&
             " Сделки: стрелка — вход, кружок — выход, красный и зелёный пунктир — стоп и тейк, линия из точек — уровень сделки, серые квадраты — моменты, которые назвала стратегия."}
           {orders.length > 0 && " Серая линия с квадратом на конце — ордер, который снят без сделки."}
+          {online !== null &&
+            ` Это сайт в интернете: здесь только свечи из MetaTrader после набора holdout, последние ${online.maxBars} на каждом таймфрейме; история до holdout, новости и сделки прогонов остаются на компьютере. Компьютер присылает свечи раз в час, когда появились новые; последний раз — ${serverClock(online.pushedAt / 1000, brokerTimeZone, true)} по времени сервера.`}
         </p>
 
         {runError !== null && <div className="card error">{runError}</div>}
         {run !== null ? (
           <RunPanel run={run} guide={guide} trades={trades} symbol={symbol} digits={digits} brokerTimeZone={brokerTimeZone} onFocus={focusOn} />
-        ) : (
+        ) : online === null ? (
           <LevelsGuide runs={runs} onShow={showExample} />
-        )}
+        ) : null}
       </div>
 
       <aside className="watchlist card" aria-label="Список инструментов">

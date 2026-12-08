@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ConfigError, loadConfig, type Config } from "../../../../config";
+import { isCloud } from "../../../_lib/cloud";
+import { readCloudReports } from "../../../_lib/cloud-store";
 import { newsForRun, readReport, readRun } from "../../../_lib/reports-store";
 import { ReportView } from "./report-view";
 
@@ -11,6 +13,23 @@ export default async function ReportPage(props: {
 }) {
   const { dataset, run } = await props.params;
   const id = `${dataset}/${run}`;
+
+  if (isCloud()) {
+    // Online (TZ 17.60): the report as the computer sent it, news included.
+    const item = (await readCloudReports())?.items.find((entry) => entry.summary.id === id);
+    if (item === undefined) notFound();
+    if (item.report === null) {
+      return (
+        <>
+          <h1>Отчёт</h1>
+          <p className="lead">
+            У прогона <code>{id}</code> нет отчёта: он сделан до шага 6.
+          </p>
+        </>
+      );
+    }
+    return <ReportView id={id} report={item.report} news={item.news} newsComputedLater={item.report.news == null} online />;
+  }
 
   let config: Config;
   try {

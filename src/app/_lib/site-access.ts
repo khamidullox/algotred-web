@@ -10,10 +10,16 @@ export type Access =
   | { readonly kind: "pass" }
   | { readonly kind: "deny"; readonly status: 401 | 404 | 503; readonly message: string };
 
-/** The pages that work online: they read the snapshot the computer sends, not files. */
-const ONLINE_PAGES: readonly string[] = ["/", "/signals"];
+/**
+ * The pages that work online: they read what the computer sends, not files.
+ * "Chart" and "Reports" since TZ 17.60, with the candles route of the chart.
+ */
+const ONLINE_PAGES: readonly string[] = ["/", "/signals", "/chart", "/reports", "/api/data/bars"];
+const ONLINE_REPORT = /^\/reports\/(dev|test|holdout)\/[\w-]+$/;
 /** The route the computer pushes the snapshot to; it checks its own token. */
 export const SNAPSHOT_ROUTE = "/api/snapshot";
+/** The route the computer pushes the candles and the reports to; it checks its own token. */
+export const UPLOAD_ROUTE = "/api/cloud-upload";
 
 /** Compares two strings without stopping at the first difference. */
 function sameText(a: string, b: string): boolean {
@@ -46,12 +52,12 @@ export function accessFor(input: {
   readonly password: string | undefined;
 }): Access {
   if (!input.cloud) return { kind: "pass" };
-  if (input.pathname === SNAPSHOT_ROUTE) return { kind: "pass" };
+  if (input.pathname === SNAPSHOT_ROUTE || input.pathname === UPLOAD_ROUTE) return { kind: "pass" };
   const expected = input.password ?? "";
   if (expected === "") return { kind: "deny", status: 503, message: "Сайт ещё не настроен: на сервере не задан пароль." };
   const given = basicPassword(input.authorization);
   if (given === null || !sameText(given, expected)) return { kind: "deny", status: 401, message: "Нужен пароль." };
-  if (!ONLINE_PAGES.includes(input.pathname)) {
+  if (!ONLINE_PAGES.includes(input.pathname) && !ONLINE_REPORT.test(input.pathname)) {
     return { kind: "deny", status: 404, message: "Этот раздел работает только на компьютере: ему нужны файлы данных." };
   }
   return { kind: "pass" };

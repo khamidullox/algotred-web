@@ -1,12 +1,39 @@
 import Link from "next/link";
 import { ConfigError, loadConfig, type Config } from "../../config";
 import { money, pct, pf, r } from "../../report/format-report";
-import { listReports } from "../_lib/reports-store";
+import type { ReactNode } from "react";
+import { isCloud } from "../_lib/cloud";
+import { readCloudReports } from "../_lib/cloud-store";
+import { listReports, type ReportListItem } from "../_lib/reports-store";
 
 // Runs are written by the CLI outside the app: read the directory on every request.
 export const dynamic = "force-dynamic";
 
-export default function ReportsPage() {
+/** Online the server's clock is UTC: times are written for Tashkent, as on "Signals". */
+const ONLINE_TIME_ZONE = "Asia/Tashkent";
+
+export default async function ReportsPage() {
+  if (isCloud()) {
+    // Online (TZ 17.60): the reports the computer sent, without the trades.
+    const sent = await readCloudReports();
+    const when = sent === null ? null : new Date(sent.pushedAt).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short", timeZone: ONLINE_TIME_ZONE });
+    return (
+      <ReportsList
+        items={sent?.items ?? []}
+        lead={
+          <>
+            Прогоны, которые прислал компьютер, новые сверху.{" "}
+            {when === null
+              ? "Компьютер их ещё не присылал."
+              : `Последний раз — ${when}; новые приходят, когда на компьютере появился прогон.`}{" "}
+            Время — ташкентское. Сами прогоны делаются на компьютере; сделки на графике смотрятся там же.
+          </>
+        }
+        empty="Прогонов на сайте пока нет."
+        timeZone={ONLINE_TIME_ZONE}
+      />
+    );
+  }
   let config: Config;
   try {
     config = loadConfig();
@@ -20,22 +47,45 @@ export default function ReportsPage() {
     );
   }
 
-  const items = listReports(config);
+  return (
+    <ReportsList
+      items={listReports(config)}
+      lead={
+        <>
+          Прогоны из папки <code>{config.reportsDir}</code>, новые сверху. Каждый прогон запускается
+          командой <code>npm run backtest</code>; сайт только показывает результат.
+        </>
+      }
+      empty={
+        <>
+          Прогонов пока нет. Запустите, например:{" "}
+          <code>npm run backtest -- --strategy TrendD1 --dataset dev</code>
+        </>
+      }
+    />
+  );
+}
 
+function ReportsList({
+  items,
+  lead,
+  empty,
+  timeZone,
+}: {
+  items: readonly ReportListItem[];
+  lead: ReactNode;
+  empty: ReactNode;
+  /** Unset at home: the computer's own zone. */
+  timeZone?: string;
+}) {
   return (
     <>
       <h1>Отчёты</h1>
-      <p className="lead">
-        Прогоны из папки <code>{config.reportsDir}</code>, новые сверху. Каждый прогон запускается
-        командой <code>npm run backtest</code>; сайт только показывает результат.
-      </p>
+      <p className="lead">{lead}</p>
 
       <h2>Прогоны</h2>
       {items.length === 0 ? (
-        <div className="card">
-          Прогонов пока нет. Запустите, например:{" "}
-          <code>npm run backtest -- --strategy TrendD1 --dataset dev</code>
-        </div>
+        <div className="card">{empty}</div>
       ) : (
         <div className="card table-wrap">
           <table>
@@ -61,6 +111,7 @@ export default function ReportsPage() {
                       {new Date(summary.finishedAt).toLocaleString("ru-RU", {
                         dateStyle: "short",
                         timeStyle: "short",
+                        timeZone,
                       })}
                     </Link>
                   </td>

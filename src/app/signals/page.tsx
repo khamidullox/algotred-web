@@ -18,7 +18,7 @@ export const dynamic = "force-dynamic";
 
 /** How often the page asks for fresh data at home; the indicator rewrites its files every 30 seconds. */
 const REFRESH_SECONDS = 30;
-/** Online: the computer sends a snapshot when the signals change and once in half an hour; every read of it is counted. */
+/** Online: the computer sends a snapshot when the signals change and once an hour; every read of it is counted. */
 const CLOUD_REFRESH_SECONDS = 300;
 
 export default async function SignalsPage(props: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {

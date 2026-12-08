@@ -21,6 +21,7 @@ tools/mt5/*.ex5
 .next-cloud/
 .vercel
 .cloud-push.json
+.cloud-push-data.json
 .cloud-push.lock
 .cloud-push.log
 

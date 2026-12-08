@@ -6,7 +6,7 @@ import path from "node:path";
 import { DateTime } from "luxon";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { POST } from "../src/app/api/snapshot/route";
-import { accessFor, pushAllowed, SNAPSHOT_ROUTE } from "../src/app/_lib/site-access";
+import { accessFor, pushAllowed, SNAPSHOT_ROUTE, UPLOAD_ROUTE } from "../src/app/_lib/site-access";
 import { buildSnapshot, parseSnapshot, SNAPSHOT_MAX_BYTES } from "../src/app/_lib/snapshot";
 import {
   afterPush,
@@ -25,6 +25,7 @@ import {
   type PushState,
 } from "../src/app/_lib/snapshot-push";
 import { readSnapshotText, writeSnapshotText } from "../src/app/_lib/snapshot-store";
+import { CANDLES_DAILY_CAP, REPORTS_MONTHLY_CAP } from "../src/app/_lib/cloud-data";
 import { loadStrategyStats } from "../src/app/_lib/strategy-stats";
 import { loadConfig, parseConfig, type Config } from "../src/config";
 import { ZONE } from "./helpers/bars";
@@ -60,6 +61,7 @@ describe("accessFor", () => {
     expect(online("/signals", "Bearer open-sesame")).toMatchObject({ kind: "deny", status: 401 });
     expect(online("/signals", "Basic %%%")).toMatchObject({ kind: "deny", status: 401 });
     // A section that is not served online does not say so to someone without the password.
+    expect(online("/data", null)).toMatchObject({ kind: "deny", status: 401 });
     expect(online("/chart", null)).toMatchObject({ kind: "deny", status: 401 });
     expect(online("/api/data/bars", basic("wrong"))).toMatchObject({ kind: "deny", status: 401 });
   });
@@ -72,14 +74,35 @@ describe("accessFor", () => {
   });
 
   it("keeps the sections that need the computer's files closed even with the password", () => {
-    for (const pathname of ["/chart", "/data", "/reports", "/backtest", "/settings", "/api/data/bars", "/api/reports", "/signals/x"]) {
+    for (const pathname of [
+      "/data",
+      "/backtest",
+      "/settings",
+      "/api/reports",
+      "/api/reports/run",
+      "/api/news",
+      "/api/data/series",
+      "/signals/x",
+      "/reports/dev",
+      "/reports/other/x",
+      "/reports/dev/a/b",
+      "/reports/dev/..",
+    ]) {
       expect(online(pathname, basic("open-sesame"))).toMatchObject({ kind: "deny", status: 404 });
+    }
+  });
+
+  it("opens the chart and the reports with the password (TZ 17.60)", () => {
+    for (const pathname of ["/chart", "/reports", "/reports/test/2026-11-17_12-30-00_TrendD1", "/api/data/bars"]) {
+      expect(online(pathname, basic("open-sesame"))).toEqual({ kind: "pass" });
+      expect(online(pathname, null)).toMatchObject({ kind: "deny", status: 401 });
     }
   });
 
   it("lets the push route through to its own check", () => {
     expect(online(SNAPSHOT_ROUTE, null)).toEqual({ kind: "pass" });
     expect(accessFor({ cloud: true, pathname: SNAPSHOT_ROUTE, authorization: null, password: undefined })).toEqual({ kind: "pass" });
+    expect(online(UPLOAD_ROUTE, null)).toEqual({ kind: "pass" });
   });
 });
 
@@ -302,12 +325,12 @@ describe("when the computer sends a snapshot", () => {
     expect(snapshotFingerprint(silent)).not.toBe(print);
   });
 
-  it("sends the first one at once, then waits half an hour when nothing changed", () => {
+  it("sends the first one at once, then waits an hour when nothing changed", () => {
     expect(pushDecision(NO_PUSHES, print, T0)).toEqual({ send: true, why: "first" });
     const sent = afterPush(NO_PUSHES, print, T0);
     expect(pushDecision(sent, print, minutes(1))).toEqual({ send: false, why: "nothing new", nextAt: T0 + HEARTBEAT_MS });
-    expect(pushDecision(sent, print, minutes(29))).toMatchObject({ send: false });
-    expect(pushDecision(sent, print, minutes(30))).toEqual({ send: true, why: "heartbeat" });
+    expect(pushDecision(sent, print, minutes(59))).toMatchObject({ send: false });
+    expect(pushDecision(sent, print, minutes(60))).toEqual({ send: true, why: "heartbeat" });
   });
 
   it("sends a change soon, but not one after another", () => {
@@ -330,14 +353,15 @@ describe("when the computer sends a snapshot", () => {
     }
     expect(sends).toBeLessThanOrEqual(3 * DAILY_CAP);
     expect(sends).toBeGreaterThan(2 * DAILY_CAP);
-    // A month of that stays under the 2,000 uploads of the free plan.
-    expect(31 * DAILY_CAP).toBeLessThan(2000);
+    // A month of that, with the candles and the reports at their caps, stays
+    // under the 2,000 uploads of the free plan (TZ 17.60).
+    expect(31 * (DAILY_CAP + CANDLES_DAILY_CAP) + REPORTS_MONTHLY_CAP).toBeLessThan(2000);
     const full: PushState = { sentAt: Array.from({ length: DAILY_CAP }, (_, index) => minutes(index)), fingerprint: print };
     expect(pushDecision(full, "other", minutes(600), true)).toEqual({ send: false, why: "cap", nextAt: T0 + 86_400_000 });
     expect(pushDecision(full, "other", minutes(1440))).toMatchObject({ send: true });
   });
 
-  it("with nothing changing sends 48 a day", () => {
+  it("with nothing changing sends 24 a day", () => {
     let state = NO_PUSHES;
     let sends = 0;
     for (let minute = 0; minute < 1440; minute += 1) {
@@ -345,7 +369,7 @@ describe("when the computer sends a snapshot", () => {
       state = afterPush(state, print, minutes(minute));
       sends += 1;
     }
-    expect(sends).toBe(48);
+    expect(sends).toBe(24);
   });
 
   it("reads its record back, and takes a broken one for an empty one", () => {

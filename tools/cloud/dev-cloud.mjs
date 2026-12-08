@@ -1,5 +1,6 @@
 // Starts the site at home the way it runs online (TZ 17.55), on port 3100
-// next to the usual one: password, only the "Signals" page, data from a
+// next to the usual one: password, only the pages served online ("Signals",
+// and since TZ 17.60 "Chart" and "Reports"), data from files next to the
 // snapshot file. For looking at the online mode before it is deployed.
 //
 // The password and the key below are for this local try-out only: they open

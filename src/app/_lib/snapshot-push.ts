@@ -3,18 +3,20 @@
 // The free Vercel Blob plan counts uploads: 2,000 a month, and a store that
 // goes over is closed for 30 days. A snapshot a minute would be 43,000. So the
 // computer looks at the terminal every minute but sends only when what the
-// rule says has changed, and otherwise once in half an hour; a hard cap on
-// sends per 24 hours holds the month under the allowance whatever happens.
+// rule says has changed, and otherwise once an hour; a hard cap on sends per
+// 24 hours holds the month under the allowance whatever happens. Since TZ 17.60
+// the candles and the reports share the allowance (src/app/_lib/cloud-data.ts):
+// the heartbeat went from half an hour to an hour and the cap from 58 to 35.
 import type { Snapshot } from "./snapshot";
 
 /** How often the computer looks whether there is something to send. */
 export const CHECK_EVERY_MS = 60_000;
 /** With nothing changed a snapshot still goes this often: the site shows the computer is alive. */
-export const HEARTBEAT_MS = 30 * 60_000;
+export const HEARTBEAT_MS = 60 * 60_000;
 /** A change is not sent sooner than this after the previous send: a state that flickers cannot burn the allowance. */
 export const CHANGE_GAP_MS = 5 * 60_000;
-/** Sends per rolling 24 hours: 58 × 31 days = 1,798, under the 2,000 uploads a month of the free plan. */
-export const DAILY_CAP = 58;
+/** Sends per rolling 24 hours: 35 × 31 days = 1,085, the snapshot's share of the 2,000 uploads a month of the free plan. */
+export const DAILY_CAP = 35;
 const DAY_MS = 86_400_000;
 
 /**

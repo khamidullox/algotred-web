@@ -89,15 +89,19 @@ export function ReportView({
   report,
   news = null,
   newsComputedLater = false,
+  online = false,
 }: {
   id: string;
   report: Report;
   /** Trades against important news; worked out on the page for older reports. */
   news?: NewsBreakdown | null;
   newsComputedLater?: boolean;
+  /** On the online site (TZ 17.60): no trades there, and times are Tashkent's. */
+  online?: boolean;
 }) {
   const main = report.afterCosts;
   const finished = new Date(report.finishedAt).toLocaleString("ru-RU", {
+    timeZone: online ? "Asia/Tashkent" : undefined,
     dateStyle: "short",
     timeStyle: "short",
   });
@@ -115,10 +119,17 @@ export function ReportView({
         проскальзывание {report.costs.slippagePips} пипс, лимит по доллару{" "}
         {report.usdExposureLimit ? "включён" : "выключен"}.
       </p>
-      <p>
-        <Link href={`/data?run=${encodeURIComponent(id)}`}>Сделки на графике</Link> ·{" "}
-        <code>reports/{id}/</code>: report.md, trades.csv, run.json
-      </p>
+      {online ? (
+        <p className="muted">
+          <Link href="/reports">Все отчёты</Link> · время прогона — ташкентское. Сделки этого прогона на графике и файлы прогона
+          смотрятся на компьютере.
+        </p>
+      ) : (
+        <p>
+          <Link href={`/data?run=${encodeURIComponent(id)}`}>Сделки на графике</Link> ·{" "}
+          <code>reports/{id}/</code>: report.md, trades.csv, run.json
+        </p>
+      )}
       {report.warnings.length > 0 && (
         <ul className="issues">
           {report.warnings.map((warning) => (

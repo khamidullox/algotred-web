@@ -18,7 +18,7 @@ import { LotAdvice, RiskForm, type RiskDefaults } from "./risk-controls";
 
 /** When the orders are placed by hand: the hour the rule was checked with (TZ 17.49). */
 const ORDER_HOUR = "к 9:00 по Ташкенту";
-/** A snapshot older than this means the computer is not sending any more: it sends at least once in half an hour. */
+/** A snapshot older than this means the computer is not sending any more: it sends at least once an hour. */
 const SNAPSHOT_STALE_SECONDS = (HEARTBEAT_MS + 10 * 60_000) / 1000;
 
 const DIRECTION = { BUY: "покупка", SELL: "продажа" } as const;

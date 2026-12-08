@@ -14,7 +14,10 @@ import { createServerTimeConverter } from "../../../../data/time";
 import type { Bar } from "../../../../data/types";
 import type { BarsResponse, ChartBar } from "../../../_lib/api-types";
 import { findExport, getLineIndex, readBars } from "../../../_lib/big-series";
-import { arraySource, chartSpan, lowerBound, type BarSource } from "../../../_lib/chart-source";
+import { arraySource, chartSpan, lowerBound, type BarSource, type ChartSpan } from "../../../_lib/chart-source";
+import { isCloud } from "../../../_lib/cloud";
+import type { CloudRow } from "../../../_lib/cloud-data";
+import { readCloudCandles } from "../../../_lib/cloud-store";
 import { getSeries, getValidationReport } from "../../../_lib/data-store";
 import { defaultLiveDir, getLiveSeries } from "../../../_lib/live-series";
 
@@ -27,11 +30,48 @@ function fail(status: number, error: string): Response {
   return Response.json({ error }, { status });
 }
 
-export function GET(request: Request): Response {
+const rowBar = (row: CloudRow): Bar => ({
+  time: row[0] * 1000,
+  open: row[1],
+  high: row[2],
+  low: row[3],
+  close: row[4],
+  tickVolume: row[5],
+  spreadPoints: row[6],
+});
+
+/** What the window of candles is cut from. */
+interface Picked {
+  readonly span: ChartSpan;
+  readonly zone: string;
+  readonly digits: number;
+}
+
+/**
+ * Online (TZ 17.60) there are no files: only the terminal's candles after the
+ * hidden set that the computer sent. The hidden set is the one the computer
+ * worked out; nothing before its end is in what was sent.
+ */
+async function pickOnline(symbol: string, timeframe: string): Promise<Picked | Response> {
+  const candles = await readCloudCandles();
+  if (candles === null) return fail(404, "Свечи ещё не присланы с компьютера.");
+  const item = candles.symbols.find((entry) => entry.symbol === symbol);
+  const rows = item?.series[timeframe as AnyTimeframe];
+  if (item === undefined || rows === undefined) return fail(404, `Свечей ${symbol} ${timeframe} на сайте нет.`);
+  const span = chartSpan(arraySource([]), rows.map(rowBar), { start: candles.hiddenFrom, end: candles.hiddenTo });
+  return { span, zone: candles.zone, digits: item.digits };
+}
+
+export async function GET(request: Request): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const symbol = params.get("symbol") ?? "";
   const timeframe = params.get("timeframe") ?? "";
+  const picked = isCloud() ? await pickOnline(symbol, timeframe) : pickHome(symbol, timeframe);
+  if (picked instanceof Response) return picked;
+  return windowOf(picked, symbol, timeframe as AnyTimeframe, params);
+}
 
+function pickHome(symbol: string, timeframe: string): Picked | Response {
   let config;
   try {
     config = loadConfig();
@@ -89,7 +129,10 @@ export function GET(request: Request): Response {
     }
   }
   const live = getLiveSeries(defaultLiveDir(), symbol, timeframe as AnyTimeframe, zone)?.bars ?? null;
-  const span = chartSpan(source, live, holdout);
+  return { span: chartSpan(source, live, holdout), zone, digits: symbolSpec(config, symbol).digits };
+}
+
+function windowOf({ span, zone, digits }: Picked, symbol: string, timeframe: AnyTimeframe, params: URLSearchParams): Response {
   const visible: BarSource = span.source;
   const total = visible.count;
 
@@ -140,8 +183,8 @@ export function GET(request: Request): Response {
 
   const body: BarsResponse = {
     symbol,
-    timeframe: timeframe as AnyTimeframe,
-    digits: symbolSpec(config, symbol).digits,
+    timeframe,
+    digits,
     total,
     offset,
     bars,
