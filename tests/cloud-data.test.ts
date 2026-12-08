@@ -7,8 +7,9 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { GET as bars } from "../src/app/api/data/bars/route";
+import { GET as newsRoute } from "../src/app/api/news/route";
 import { POST as upload } from "../src/app/api/cloud-upload/route";
-import type { BarsResponse } from "../src/app/_lib/api-types";
+import type { BarsResponse, NewsItem, NewsResponse } from "../src/app/_lib/api-types";
 import {
   afterDataPush,
   candlesDue,
@@ -50,6 +51,19 @@ const candles = (series: CloudCandles["symbols"][number]["series"] = { H1: hours
   symbols: [{ symbol: "EURUSD", digits: 5, series }],
 });
 
+const news = (hoursAfter: number, currency = "USD", importance: NewsItem["importance"] = "HIGH", actual: number | null = 1.5): NewsItem => ({
+  time: (HIDDEN_TO + hoursAfter * HOUR) / 1000,
+  currency,
+  code: "nonfarm-payrolls",
+  name: "Nonfarm Payrolls",
+  importance,
+  unit: 4,
+  multiplier: 1,
+  actual,
+  forecast: 1.2,
+  previous: 1.1,
+});
+
 const reports: CloudReports = {
   version: 1,
   pushedAt: T0,
@@ -81,6 +95,17 @@ describe("the formats", () => {
     expect(parseCloudCandles("not json")).toBeNull();
   });
 
+  it("takes news after the hidden set in order of time, and refuses any other (TZ 17.61)", () => {
+    const parse = (value: unknown) => parseCloudCandles(JSON.stringify(value));
+    const good = { ...candles(), news: [news(1), news(2, "EUR", "MODERATE", null)] };
+    expect(parse(good)).toEqual(good);
+    expect(parse({ ...candles(), news: [news(-1)] })).toBeNull();
+    expect(parse({ ...candles(), news: [news(2), news(1)] })).toBeNull();
+    expect(parse({ ...candles(), news: [{ ...news(1), importance: "BIG" }] })).toBeNull();
+    expect(parse({ ...candles(), news: [{ ...news(1), actual: "1.5" }] })).toBeNull();
+    expect(parse({ ...candles(), news: "none" })).toBeNull();
+  });
+
   it("reads good reports back and refuses a strange run id", () => {
     expect(parseCloudReports(JSON.stringify(reports))).toEqual(reports);
     const strange = { ...reports, items: [{ ...reports.items[0], summary: { ...reports.items[0]?.summary, id: "../../etc" } }] };
@@ -92,6 +117,10 @@ describe("the formats", () => {
     const print = candlesFingerprint(candles());
     expect(candlesFingerprint({ ...candles(), pushedAt: T0 + HOUR })).toBe(print);
     expect(candlesFingerprint(candles({ H1: hours(11) }))).not.toBe(print);
+    // A release that came out changes what is sent, with the same candles.
+    const waiting = candlesFingerprint({ ...candles(), news: [news(5, "USD", "HIGH", null)] });
+    expect(waiting).not.toBe(print);
+    expect(candlesFingerprint({ ...candles(), news: [news(5)] })).not.toBe(waiting);
   });
 });
 
@@ -204,6 +233,20 @@ describe("the upload route and the online chart", () => {
     expect((await send("reports", packed(reports))).status).toBe(200);
     expect(await readCloudReports()).toEqual(reports);
     expect(unpack(new Uint8Array([1, 2, 3]))).toBeNull();
+  });
+
+  it("serves the news that came with the candles, for the instrument's currencies (TZ 17.61)", async () => {
+    online();
+    const askNews = async (query: string): Promise<NewsResponse> =>
+      (await (await newsRoute(new Request(`http://localhost/api/news?${query}`))).json()) as NewsResponse;
+    const range = `from=${HIDDEN_TO / 1000}&to=${HIDDEN_TO / 1000 + 10 * 3600}`;
+    expect((await send("candles", packed(candles()))).status).toBe(200);
+    expect(await askNews(`symbol=EURUSD&${range}&importance=HIGH`)).toEqual({ items: [], problem: "компьютер ещё не присылал новости" });
+    const sent = [news(1), news(2, "EUR", "MODERATE"), news(3, "JPY"), news(20)];
+    expect((await send("candles", packed({ ...candles(), news: sent }))).status).toBe(200);
+    expect(await askNews(`symbol=EURUSD&${range}&importance=HIGH`)).toEqual({ items: [sent[0]], problem: null });
+    expect((await askNews(`symbol=EURUSD&${range}&importance=MODERATE`)).items).toEqual([sent[0], sent[1]]);
+    expect((await askNews(`symbol=US500&${range}&importance=MODERATE`)).items).toEqual([sent[0]]);
   });
 
   it("serves the online chart from the candles that were sent, and nothing else", async () => {

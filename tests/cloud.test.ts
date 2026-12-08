@@ -80,7 +80,6 @@ describe("accessFor", () => {
       "/settings",
       "/api/reports",
       "/api/reports/run",
-      "/api/news",
       "/api/data/series",
       "/signals/x",
       "/reports/dev",
@@ -93,7 +92,7 @@ describe("accessFor", () => {
   });
 
   it("opens the chart and the reports with the password (TZ 17.60)", () => {
-    for (const pathname of ["/chart", "/reports", "/reports/test/2026-11-17_12-30-00_TrendD1", "/api/data/bars"]) {
+    for (const pathname of ["/chart", "/reports", "/reports/test/2026-11-17_12-30-00_TrendD1", "/api/data/bars", "/api/news"]) {
       expect(online(pathname, basic("open-sesame"))).toEqual({ kind: "pass" });
       expect(online(pathname, null)).toMatchObject({ kind: "deny", status: 401 });
     }

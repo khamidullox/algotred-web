@@ -168,7 +168,7 @@ export function ChartWorkspace({
   brokerTimeZone: string;
   /**
    * On the online site (TZ 17.60): when the computer last sent the candles.
-   * There are no news and no saved runs there: the calendar and the trades stay home.
+   * There are no saved runs there: the trades stay home. News since TZ 17.61.
    */
   online?: { readonly pushedAt: number; readonly maxBars: number } | null;
 }) {
@@ -199,7 +199,7 @@ export function ChartWorkspace({
   const focusToken = useRef(0);
   const chartApi = useRef<ProChartHandle>(null);
 
-  const [newsMode, setNewsMode] = useState<"none" | "HIGH" | "MODERATE">(online === null ? "HIGH" : "none");
+  const [newsMode, setNewsMode] = useState<"none" | "HIGH" | "MODERATE">("HIGH");
   const [news, setNews] = useState<readonly NewsItem[]>([]);
   const [newsProblem, setNewsProblem] = useState<string | null>(null);
 
@@ -826,7 +826,6 @@ export function ChartWorkspace({
             )}
           </Popover>
           <span className="tv-sep" />
-          {online === null && (
           <select
             className="tv-select"
             aria-label="Новости на графике"
@@ -838,7 +837,6 @@ export function ChartWorkspace({
             <option value="HIGH">Новости: важные</option>
             <option value="MODERATE">Новости: важные и средние</option>
           </select>
-          )}
           {online === null && (
           <select
             className="tv-select tv-run"
@@ -1029,7 +1027,7 @@ export function ChartWorkspace({
             " Сделки: стрелка — вход, кружок — выход, красный и зелёный пунктир — стоп и тейк, линия из точек — уровень сделки, серые квадраты — моменты, которые назвала стратегия."}
           {orders.length > 0 && " Серая линия с квадратом на конце — ордер, который снят без сделки."}
           {online !== null &&
-            ` Это сайт в интернете: здесь только свечи из MetaTrader после набора holdout, последние ${online.maxBars} на каждом таймфрейме; история до holdout, новости и сделки прогонов остаются на компьютере. Компьютер присылает свечи раз в час, когда появились новые; последний раз — ${serverClock(online.pushedAt / 1000, brokerTimeZone, true)} по времени сервера.`}
+            ` Это сайт в интернете: здесь только свечи из MetaTrader после набора holdout, последние ${online.maxBars} на каждом таймфрейме; история до holdout и сделки прогонов остаются на компьютере. Компьютер присылает свечи и новости раз в час, когда появились новые; последний раз — ${serverClock(online.pushedAt / 1000, brokerTimeZone, true)} по времени сервера.`}
         </p>
 
         {runError !== null && <div className="card error">{runError}</div>}

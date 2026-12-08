@@ -32,9 +32,15 @@
 //|                                                                  |
 //| Since 1.40 the charts also get M5 (from InpLiveFrom) and M1 (the |
 //| last InpLiveMinuteDays days only: a minute file grows fast).     |
+//|                                                                  |
+//| Since 1.50 it also passes the news of the terminal's economic    |
+//| calendar to the site's charts (TZ 17.61): every 5 minutes the    |
+//| important and medium releases of the last InpNewsDays days and   |
+//| the next 8 days go to algotred_live\calendar.csv, in the format  |
+//| of tools/mt5/ExportCalendar.mq5 1.01 (with the <UTC> column).    |
 //+------------------------------------------------------------------+
 #property copyright   "algotred"
-#property version     "1.40"
+#property version     "1.50"
 #property description "Rsi2ReversionIndexD1: what the rule says today on the US indices."
 #property description "Shows the signal, the stop and the lot. Places no orders."
 #property indicator_chart_window
@@ -53,6 +59,8 @@ input bool   InpLive          = true;   // Передавать свечи вс�
 input string InpLiveSymbols   = "EURUSD,GBPUSD,USDJPY,AUDUSD,NZDUSD,USDCAD,USDCHF,XAUUSD,US500,US30,US2000"; // Инструменты для графиков сайта
 input datetime InpLiveFrom    = D'2026.10.01 00:00'; // Свечи для графиков начиная с даты
 input int    InpLiveMinuteDays = 31;    // M1 для графиков: сколько последних дней
+input bool   InpNews          = true;   // Передавать новости календаря на графики сайта
+input int    InpNewsDays      = 92;     // Новости для графиков: сколько последних дней
 input int    InpFontSize      = 10;     // Размер шрифта
 input int    InpX             = 10;     // Отступ слева, точек
 input int    InpY             = 25;     // Отступ сверху, точек
@@ -158,6 +166,13 @@ string   g_liveSymbols[];
 datetime g_liveLast[];          // per series: open time of the last bar in its file
 bool     g_liveWritten[];       // per series: its file was written since the start
 datetime g_liveAt      = 0;     // local time of the last pass over the series
+
+//--- the news for the site's charts (TZ 17.61)
+#define NEWS_FILE       "algotred_live\\calendar.csv"
+#define NEWS_SECONDS    300
+#define NEWS_AHEAD_DAYS 8
+datetime g_newsAt      = 0;     // local time of the last news file
+int      g_newsCount   = -1;    // releases in it; -1 before the first one
 
 //+------------------------------------------------------------------+
 //| Small helpers                                                    |
@@ -1014,6 +1029,115 @@ void LiveExport()
      }
   }
 
+//+------------------------------------------------------------------+
+//| The news for the site's charts (TZ 17.61)                        |
+//+------------------------------------------------------------------+
+string NewsImportance(const ENUM_CALENDAR_EVENT_IMPORTANCE value)
+  {
+   switch(value)
+     {
+      case CALENDAR_IMPORTANCE_LOW:      return "LOW";
+      case CALENDAR_IMPORTANCE_MODERATE: return "MODERATE";
+      case CALENDAR_IMPORTANCE_HIGH:     return "HIGH";
+      default:                           return "NONE";
+     }
+  }
+
+string NewsTimeMode(const ENUM_CALENDAR_EVENT_TIMEMODE value)
+  {
+   switch(value)
+     {
+      case CALENDAR_TIMEMODE_DATETIME:  return "DATETIME";
+      case CALENDAR_TIMEMODE_DATE:      return "DATE";
+      case CALENDAR_TIMEMODE_NOTIME:    return "NOTIME";
+      case CALENDAR_TIMEMODE_TENTATIVE: return "TENTATIVE";
+      default:                          return "OTHER";
+     }
+  }
+
+// Calendar values are integers scaled by 10^6; LONG_MIN means "no value".
+string NewsValue(const long raw, const int digits)
+  {
+   if(raw == LONG_MIN)
+      return "";
+   return DoubleToString((double)raw / 1000000.0, digits);
+  }
+
+string NewsText(string text)
+  {
+   StringReplace(text, "\t", " ");
+   StringReplace(text, "\r", " ");
+   StringReplace(text, "\n", " ");
+   return text;
+  }
+
+// The whole file, under another name first and then moved into place. The
+// terminal gives calendar times shifted by the server's offset from UTC of
+// this moment (ExportCalendar.mq5, 2026-11-19); <UTC> undoes that offset.
+void NewsExport()
+  {
+   const datetime now  = TimeTradeServer();
+   const datetime from = now - (datetime)(MathMax(InpNewsDays, 1) * DAY_SECONDS);
+   const datetime to   = now + (datetime)(NEWS_AHEAD_DAYS * DAY_SECONDS);
+   const long offset = (long)MathRound((double)(now - TimeGMT()) / 1800.0) * 1800;
+   MqlCalendarValue values[];
+   ResetLastError();
+   const int count = CalendarValueHistory(values, from, to);
+   if(count < 0)
+     {
+      PrintFormat("algotred news: CalendarValueHistory error %d", GetLastError());
+      return;
+     }
+   const string temp = NEWS_FILE + ".tmp";
+   const int handle = FileOpen(temp, FILE_WRITE | FILE_TXT | FILE_UNICODE | FILE_COMMON);
+   if(handle == INVALID_HANDLE)
+      return;
+   FileWriteString(handle,
+                   "<DATE>\t<TIME>\t<UTC>\t<VALUE_ID>\t<EVENT_ID>\t<EVENT_CODE>\t<NAME>\t<COUNTRY>\t<CURRENCY>\t"
+                   "<IMPORTANCE>\t<TYPE>\t<TIMEMODE>\t<UNIT>\t<MULTIPLIER>\t<ACTUAL>\t<FORECAST>\t<PREVIOUS>\t"
+                   "<REVISED_PREVIOUS>\t<IMPACT>\t<PERIOD>\t<REVISION>\r\n");
+   int written = 0;
+   for(int i = 0; i < count; i++)
+     {
+      MqlCalendarEvent   event;
+      MqlCalendarCountry country;
+      if(!CalendarEventById(values[i].event_id, event))
+         continue;
+      // The charts show important and medium news only.
+      if(event.importance != CALENDAR_IMPORTANCE_HIGH && event.importance != CALENDAR_IMPORTANCE_MODERATE)
+         continue;
+      if(!CalendarCountryById(event.country_id, country))
+         continue;
+      const int digits = (int)event.digits;
+      FileWriteString(handle,
+                      TimeToString(values[i].time, TIME_DATE) + "\t" +
+                      TimeToString(values[i].time, TIME_MINUTES) + "\t" +
+                      TimeToString(values[i].time - (datetime)offset, TIME_DATE | TIME_MINUTES) + "\t" +
+                      IntegerToString((long)values[i].id) + "\t" +
+                      IntegerToString((long)values[i].event_id) + "\t" +
+                      NewsText(event.event_code) + "\t" +
+                      NewsText(event.name) + "\t" +
+                      country.code + "\t" +
+                      country.currency + "\t" +
+                      NewsImportance(event.importance) + "\t" +
+                      (event.type == CALENDAR_TYPE_INDICATOR ? "INDICATOR\t" : event.type == CALENDAR_TYPE_HOLIDAY ? "HOLIDAY\t" : "EVENT\t") +
+                      NewsTimeMode(event.time_mode) + "\t" +
+                      IntegerToString((int)event.unit) + "\t" +
+                      IntegerToString((int)event.multiplier) + "\t" +
+                      NewsValue(values[i].actual_value, digits) + "\t" +
+                      NewsValue(values[i].forecast_value, digits) + "\t" +
+                      NewsValue(values[i].prev_value, digits) + "\t" +
+                      NewsValue(values[i].revised_prev_value, digits) + "\t" +
+                      IntegerToString((int)values[i].impact_type) + "\t" +
+                      TimeToString(values[i].period, TIME_DATE) + "\t" +
+                      IntegerToString(values[i].revision) + "\r\n");
+      written++;
+     }
+   FileClose(handle);
+   if(FileMove(temp, FILE_COMMON, NEWS_FILE, FILE_COMMON | FILE_REWRITE))
+      g_newsCount = written;
+  }
+
 int LiveReady()
   {
    int ready = 0;
@@ -1222,10 +1346,18 @@ void Refresh()
       LiveExport();
       g_liveAt = TimeLocal();
      }
+   if(InpLive && InpNews && TimeLocal() - g_newsAt >= NEWS_SECONDS)
+     {
+      NewsExport();
+      g_newsAt = TimeLocal();
+     }
    AddLine(" ", COLOR_DIM);
    if(InpLive)
       AddLine("графики для сайта: " + IntegerToString(LiveReady()) + " из " + IntegerToString(ArraySize(g_liveLast)) +
               " рядов (D1, H1, M15, M5, M1)", COLOR_DIM);
+   if(InpLive && InpNews)
+      AddLine(g_newsCount < 0 ? "новости для сайта: календарь ещё не прочитан"
+                              : "новости для сайта: " + IntegerToString(g_newsCount) + " важных и средних", COLOR_DIM);
    AddLine("Программа сделок не открывает и не закрывает.", COLOR_DIM);
    Render();
   }

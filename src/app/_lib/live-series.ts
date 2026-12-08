@@ -6,6 +6,7 @@
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { AnyTimeframe } from "../../config";
+import { CalendarFormatError, parseCalendar, type NewsEvent } from "../../data/calendar";
 import { decodeMt5File, Mt5CsvFormatError, parseMt5Csv } from "../../data/mt5-csv";
 import { createServerTimeConverter } from "../../data/time";
 import type { Bar } from "../../data/types";
@@ -70,4 +71,35 @@ export function getLiveSeries(dir: string | null, symbol: string, timeframe: Any
   const series: LiveSeries = { file, bars, modifiedMs };
   cache.set(file, { key, series });
   return series;
+}
+
+/** The news file the indicator writes since 1.50 (TZ 17.61), in the format of tools/mt5/ExportCalendar.mq5. */
+export const LIVE_CALENDAR = "calendar.csv";
+
+let calendarCache: { key: string; events: readonly NewsEvent[] } | null = null;
+
+/**
+ * The important and medium news of the last months and the next days, as the
+ * terminal's calendar gives them; empty when there is no file. A file that
+ * cannot be read at this moment gives the last good reading.
+ */
+export function getLiveCalendar(dir: string | null): readonly NewsEvent[] {
+  if (dir === null) return [];
+  const file = path.join(dir, LIVE_CALENDAR);
+  let key: string;
+  try {
+    const stat = statSync(file);
+    key = `${file}|${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    return [];
+  }
+  if (calendarCache?.key === key) return calendarCache.events;
+  try {
+    const events = parseCalendar(decodeMt5File(readFileSync(file)));
+    calendarCache = { key, events };
+    return events;
+  } catch (error) {
+    if (error instanceof CalendarFormatError || (error as NodeJS.ErrnoException).code !== undefined) return calendarCache?.events ?? [];
+    throw error;
+  }
 }

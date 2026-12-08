@@ -129,6 +129,17 @@ export function readCalendar(config: Config): CalendarInput {
 }
 
 /**
+ * The project's calendar joined with the fresh one the MT5 indicator writes
+ * (TZ 17.61): the project's events before the first fresh one, then the fresh
+ * ones. For the chart only: backtests keep to the project's own export.
+ */
+export function joinCalendars(project: readonly NewsEvent[], fresh: readonly NewsEvent[]): readonly NewsEvent[] {
+  const first = fresh[0];
+  if (first === undefined) return project;
+  return [...project.slice(0, firstEventAtOrAfter(project, first.time)), ...fresh];
+}
+
+/**
  * The currencies whose news move an instrument: both sides of a currency
  * pair, USD for gold and silver, USD for the US indices.
  */

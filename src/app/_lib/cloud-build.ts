@@ -12,9 +12,11 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { DATASETS, symbolNames, type Config, type Dataset } from "../../config";
+import { eventsBetween, symbolCurrencies } from "../../data/calendar";
 import { symbolSpec } from "../../engine/symbols";
 import { CLOUD_MAX_BARS, CLOUD_TIMEFRAMES, type CloudCandles, type CloudReportItem, type CloudReports, type CloudRow } from "./cloud-data";
-import { getHoldoutRange } from "./data-store";
+import type { NewsItem } from "./api-types";
+import { getChartCalendar, getHoldoutRange } from "./data-store";
 import { getLiveSeries } from "./live-series";
 import { isRunId, listRuns, newsForRun, readReport } from "./reports-store";
 
@@ -34,7 +36,26 @@ export function buildCloudCandles(config: Config, liveDir: string | null, now: n
     }
     if (Object.keys(series).length > 0) symbols.push({ symbol, digits: symbolSpec(config, symbol).digits, series });
   }
-  return { version: 1, pushedAt: now, zone, hiddenFrom: hidden.start, hiddenTo: hidden.end, symbols };
+  // The news the chart can show: important and medium, exact time, after the hidden set (TZ 17.61).
+  const currencies = [...new Set(symbols.flatMap((item) => symbolCurrencies(item.symbol)))];
+  const news = eventsBetween(getChartCalendar(config, liveDir).events, hidden.end, Number.POSITIVE_INFINITY, {
+    currencies,
+    minImportance: "MODERATE",
+  }).map(
+    (event): NewsItem => ({
+      time: event.time / 1000,
+      currency: event.currency,
+      code: event.code,
+      name: event.name,
+      importance: event.importance,
+      unit: event.unit,
+      multiplier: event.multiplier,
+      actual: event.actual,
+      forecast: event.forecast,
+      previous: event.previous,
+    }),
+  );
+  return { version: 1, pushedAt: now, zone, hiddenFrom: hidden.start, hiddenTo: hidden.end, symbols, news };
 }
 
 /**

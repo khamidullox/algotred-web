@@ -2,12 +2,13 @@
 // Nothing here computes anything about the market: it reads files and calls the engine.
 import { statSync } from "node:fs";
 import type { Config, SymbolName, Timeframe } from "../../config";
-import { readCalendar, type CalendarInput } from "../../data/calendar";
+import { joinCalendars, readCalendar, type CalendarInput } from "../../data/calendar";
 import { allSeries, seriesFileName, seriesFilePath } from "../../data/files";
 import { readSeriesInput, type SeriesInput } from "../../data/load";
 import { splitCommonRange, SplitError } from "../../data/split";
 import type { SeriesId } from "../../data/types";
 import { validateData, type ValidationReport } from "../../data/validate";
+import { defaultLiveDir, getLiveCalendar } from "./live-series";
 
 export interface SeriesFile {
   symbol: SymbolName;
@@ -89,6 +90,18 @@ export function getCalendar(config: Config): CalendarInput {
   const calendar = readCalendar(config);
   calendarCache = { key, calendar };
   return calendar;
+}
+
+/**
+ * The calendar the chart shows (TZ 17.61): the project's export joined with
+ * the fresh news the MT5 indicator writes since 1.50. Backtests and reports
+ * keep to getCalendar: the project's export only.
+ */
+export function getChartCalendar(config: Config, liveDir: string | null = defaultLiveDir()): CalendarInput {
+  const project = getCalendar(config);
+  const fresh = getLiveCalendar(liveDir);
+  if (fresh.length === 0) return project;
+  return { file: project.file, events: joinCalendars(project.events, fresh) };
 }
 
 let reportCache: { key: string; report: ValidationReport } | null = null;

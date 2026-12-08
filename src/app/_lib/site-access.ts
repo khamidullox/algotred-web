@@ -12,9 +12,10 @@ export type Access =
 
 /**
  * The pages that work online: they read what the computer sends, not files.
- * "Chart" and "Reports" since TZ 17.60, with the candles route of the chart.
+ * "Chart" and "Reports" since TZ 17.60, with the candles route of the chart,
+ * and its news since TZ 17.61.
  */
-const ONLINE_PAGES: readonly string[] = ["/", "/signals", "/chart", "/reports", "/api/data/bars"];
+const ONLINE_PAGES: readonly string[] = ["/", "/signals", "/chart", "/reports", "/api/data/bars", "/api/news"];
 const ONLINE_REPORT = /^\/reports\/(dev|test|holdout)\/[\w-]+$/;
 /** The route the computer pushes the snapshot to; it checks its own token. */
 export const SNAPSHOT_ROUTE = "/api/snapshot";

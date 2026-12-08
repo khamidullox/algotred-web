@@ -16,7 +16,7 @@
 // otherwise once an hour: the free storage of the online site counts
 // uploads (src/app/_lib/snapshot-push.ts). What was sent and when is kept in
 // .cloud-push.json, so that a restart does not start the count again.
-// Candles go once an hour when there are new ones, reports when one of them
+// Candles (with the news since TZ 17.61) go once an hour when there are new ones, reports when one of them
 // changed (src/app/_lib/cloud-data.ts); their count is kept in
 // .cloud-push-data.json. The one-off send sends what is due of them too.
 //
@@ -177,7 +177,7 @@ async function lookCandles(config: Config): Promise<Outcome> {
   if (problem !== null) return { kind: "problem", text: `свечи не отправлены: ${problem}` };
   writeFileSync(DATA_STATE_FILE, JSON.stringify({ ...state, candles: afterDataPush(state.candles, fingerprint, now, DAY_MS) }));
   const rows = candles.symbols.reduce((sum, item) => sum + Object.values(item.series).reduce((count, list) => count + (list?.length ?? 0), 0), 0);
-  return { kind: "sent", text: `свечи графика отправлены: инструментов ${candles.symbols.length}, свечей ${rows}, ${megabytes(packed.length)}` };
+  return { kind: "sent", text: `свечи графика отправлены: инструментов ${candles.symbols.length}, свечей ${rows}, новостей ${candles.news?.length ?? 0}, ${megabytes(packed.length)}` };
 }
 
 /** The reports, when one of them was added or changed. */

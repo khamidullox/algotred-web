@@ -12,7 +12,7 @@
 import { CHART_ONLY_TIMEFRAMES, TIMEFRAMES, type AnyTimeframe } from "../../config";
 import type { Report } from "../../report/build-report";
 import type { NewsBreakdown } from "../../report/news";
-import type { RunSummary } from "./api-types";
+import type { NewsItem, RunSummary } from "./api-types";
 import type { PushState } from "./snapshot-push";
 
 export const CLOUD_TIMEFRAMES: readonly AnyTimeframe[] = [...TIMEFRAMES, ...CHART_ONLY_TIMEFRAMES];
@@ -36,6 +36,12 @@ export interface CloudCandles {
     readonly digits: number;
     readonly series: Partial<Record<AnyTimeframe, readonly CloudRow[]>>;
   }[];
+  /**
+   * Important and medium news with an exact time after the hidden set, for
+   * the currencies of the instruments, oldest first (TZ 17.61). Time in UTC
+   * seconds, as the chart asks for it. Absent in files sent before.
+   */
+  readonly news?: readonly NewsItem[];
 }
 
 export interface CloudReportItem {
@@ -56,6 +62,26 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 
 function isRow(value: unknown): value is CloudRow {
   return Array.isArray(value) && value.length === 7 && value.every(finite);
+}
+
+const IMPORTANCES: readonly string[] = ["NONE", "LOW", "MODERATE", "HIGH"];
+const orNull = (value: unknown): boolean => value === null || finite(value);
+
+function isNews(value: unknown, hiddenTo: number): boolean {
+  return (
+    isObject(value) &&
+    finite(value.time) &&
+    value.time * 1000 >= hiddenTo &&
+    typeof value.currency === "string" &&
+    typeof value.code === "string" &&
+    typeof value.name === "string" &&
+    IMPORTANCES.includes(value.importance as string) &&
+    finite(value.unit) &&
+    finite(value.multiplier) &&
+    orNull(value.actual) &&
+    orNull(value.forecast) &&
+    orNull(value.previous)
+  );
 }
 
 /** The candles from their JSON text, or null when the text is not them. */
@@ -82,6 +108,11 @@ export function parseCloudCandles(text: string): CloudCandles | null {
       }
     }
   }
+  if (raw.news !== undefined) {
+    if (!Array.isArray(raw.news) || !raw.news.every((item) => isNews(item, raw.hiddenTo as number))) return null;
+    // In order of time, as the chart's search needs them.
+    if (raw.news.some((item, index) => index > 0 && (item as NewsItem).time < (raw.news as NewsItem[])[index - 1]!.time)) return null;
+  }
   return raw as unknown as CloudCandles;
 }
 
@@ -106,9 +137,15 @@ export function parseCloudReports(text: string): CloudReports | null {
   return ok ? (raw as unknown as CloudReports) : null;
 }
 
-/** What the candles say, without when they were sent: the last candle of every series. */
+/**
+ * What the candles say, without when they were sent: the last candle of every
+ * series, and the news with their figures (a release that came out is news too).
+ */
 export function candlesFingerprint(candles: CloudCandles): string {
-  return JSON.stringify(candles.symbols.map((item) => [item.symbol, CLOUD_TIMEFRAMES.map((timeframe) => item.series[timeframe]?.at(-1)?.[0] ?? null)]));
+  return JSON.stringify([
+    candles.symbols.map((item) => [item.symbol, CLOUD_TIMEFRAMES.map((timeframe) => item.series[timeframe]?.at(-1)?.[0] ?? null)]),
+    (candles.news ?? []).map((item) => [item.time, item.currency, item.code, item.actual, item.forecast]),
+  ]);
 }
 
 // --- When to send -------------------------------------------------------------

@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { CalendarFormatError, eventsBetween, parseCalendar, symbolCurrencies } from "../src/data/calendar";
+import { getLiveCalendar, LIVE_CALENDAR } from "../src/app/_lib/live-series";
+import { CalendarFormatError, eventsBetween, joinCalendars, parseCalendar, symbolCurrencies } from "../src/data/calendar";
 import { decodeMt5File } from "../src/data/mt5-csv";
 
 const HEADER_100 = "<DATE>\t<TIME>\t<VALUE_ID>\t<EVENT_ID>\t<EVENT_CODE>\t<NAME>\t<COUNTRY>\t<CURRENCY>\t<IMPORTANCE>\t<TYPE>\t<TIMEMODE>\t<UNIT>\t<MULTIPLIER>\t<ACTUAL>\t<FORECAST>\t<PREVIOUS>\t<REVISED_PREVIOUS>\t<IMPACT>\t<PERIOD>\t<REVISION>";
@@ -58,5 +62,39 @@ describe("symbolCurrencies", () => {
     expect(symbolCurrencies("XAUUSD")).toEqual(["USD"]);
     expect(symbolCurrencies("US500")).toEqual(["USD"]);
     expect(symbolCurrencies("US2000")).toEqual(["USD"]);
+  });
+});
+
+describe("the fresh news of the MT5 indicator (TZ 17.61)", () => {
+  const fresh = (stamp: string, code: string, actual: string) =>
+    `2026.12.04\t15:30\t${stamp}\t9\t1\t${code}\tName\tUS\tUSD\tHIGH\tINDICATOR\tDATETIME\t4\t1\t${actual}\t150.000\t140.000\t\t0\t2026.11.01\t0`;
+  const project = parseCalendar([HEADER_100, SUMMER_100, WINTER_100].join("\n"), 2);
+
+  it("keeps the project's news before the first fresh one, then the fresh ones", () => {
+    const late = parseCalendar([HEADER_101, fresh("2024.07.05 12:30", "nonfarm-payrolls", "206.000"), fresh("2026.12.04 13:30", "nonfarm-payrolls", "")].join("\n"));
+    const joined = joinCalendars(project, late);
+    expect(joined.map((event) => new Date(event.time).toISOString())).toEqual([
+      "2024-01-05T13:30:00.000Z",
+      "2024-07-05T12:30:00.000Z",
+      "2026-12-04T13:30:00.000Z",
+    ]);
+    // The July release comes from the fresh file, once.
+    expect(joined[1]).toBe(late[0]);
+    expect(joined[2]?.actual).toBeNull();
+    expect(joinCalendars(project, [])).toBe(project);
+  });
+
+  it("reads the file the indicator writes, and nothing when there is none", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "live-calendar-"));
+    try {
+      expect(getLiveCalendar(dir)).toEqual([]);
+      expect(getLiveCalendar(null)).toEqual([]);
+      const text = [HEADER_101, fresh("2026.12.04 13:30", "nonfarm-payrolls", "227.000")].join("\r\n") + "\r\n";
+      writeFileSync(path.join(dir, LIVE_CALENDAR), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
+      const [event] = getLiveCalendar(dir);
+      expect(event).toMatchObject({ time: Date.UTC(2026, 11, 4, 13, 30), code: "nonfarm-payrolls", importance: "HIGH", actual: 227 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
