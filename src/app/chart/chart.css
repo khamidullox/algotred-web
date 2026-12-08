@@ -873,3 +873,21 @@ main:has(.terminal) {
   outline: none;
   transform: translateY(-50%);
 }
+
+/* The name of the selected line (TZ 17.62). */
+.draw-label {
+  width: 130px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.draw-label:focus {
+  outline: none;
+  border-color: var(--accent);
+}

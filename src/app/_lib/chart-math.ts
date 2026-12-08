@@ -266,3 +266,78 @@ export function withGaps(values: readonly (number | null)[]): GapPoint[] | null 
   }
   return out;
 }
+
+/** A confirmed swing of the market structure and how it stands to the previous one on its side. */
+export interface StructureSwing {
+  readonly kind: "high" | "low";
+  readonly index: number;
+  readonly knownIndex: number;
+  readonly price: number;
+  /** Higher high, lower high, higher low, lower low; null for the first swing of its side. */
+  readonly label: "HH" | "LH" | "HL" | "LL" | null;
+}
+
+/** A close beyond the last unbroken swing: BOS along the structure, CHoCH against it. */
+export interface StructureBreak {
+  readonly type: "BOS" | "CHoCH";
+  readonly direction: "up" | "down";
+  /** The swing that was broken. */
+  readonly fromIndex: number;
+  /** The bar whose close broke it. */
+  readonly index: number;
+  readonly price: number;
+}
+
+export interface MarketStructure {
+  readonly swings: readonly StructureSwing[];
+  readonly breaks: readonly StructureBreak[];
+}
+
+/**
+ * Market structure (TZ 17.62) on the swings of `swingLevels`. It walks the bars
+ * in order and at each bar uses only what is known by its close: a swing
+ * counts from its `knownIndex`, `wings` bars after it, and a break is a close
+ * beyond the last unbroken swing high (up) or low (down). The first break, and
+ * a break in the direction of the last one, is a BOS; a break against it is a
+ * CHoCH. A description of the chart, not a rule of the project.
+ */
+export function marketStructure(bars: readonly ChartBar[], wings: number): MarketStructure {
+  const found = swingLevels(bars, wings, 0).sort((a, b) => a.knownIndex - b.knownIndex || a.index - b.index);
+  const swings: StructureSwing[] = [];
+  const breaks: StructureBreak[] = [];
+  let next = 0;
+  let lastHigh: StructureSwing | null = null;
+  let lastLow: StructureSwing | null = null;
+  let openHigh: StructureSwing | null = null;
+  let openLow: StructureSwing | null = null;
+  let trend: "up" | "down" | null = null;
+  for (let t = 0; t < bars.length; t++) {
+    while (next < found.length && (found[next] as SwingLevel).knownIndex === t) {
+      const level = found[next] as SwingLevel;
+      next += 1;
+      if (level.kind === "high") {
+        const label: StructureSwing["label"] = lastHigh === null ? null : level.price > lastHigh.price ? "HH" : "LH";
+        lastHigh = { kind: "high", index: level.index, knownIndex: level.knownIndex, price: level.price, label };
+        openHigh = lastHigh;
+        swings.push(lastHigh);
+      } else {
+        const label: StructureSwing["label"] = lastLow === null ? null : level.price < lastLow.price ? "LL" : "HL";
+        lastLow = { kind: "low", index: level.index, knownIndex: level.knownIndex, price: level.price, label };
+        openLow = lastLow;
+        swings.push(lastLow);
+      }
+    }
+    const close = (bars[t] as ChartBar).close;
+    if (openHigh !== null && close > openHigh.price) {
+      breaks.push({ type: trend === "down" ? "CHoCH" : "BOS", direction: "up", fromIndex: openHigh.index, index: t, price: openHigh.price });
+      trend = "up";
+      openHigh = null;
+    }
+    if (openLow !== null && close < openLow.price) {
+      breaks.push({ type: trend === "up" ? "CHoCH" : "BOS", direction: "down", fromIndex: openLow.index, index: t, price: openLow.price });
+      trend = "down";
+      openLow = null;
+    }
+  }
+  return { swings, breaks };
+}

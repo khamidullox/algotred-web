@@ -518,7 +518,21 @@ export function ProChart(props: {
       for (const row of lanes(list, bars.length)) {
         const points = withGaps(row);
         if (points === null) continue;
-        const series = chart.addSeries(lw.LineSeries, { lineWidth: 1, ...quietLine, ...options });
+        // The hidden joins between pieces carry a price too: the price scale fits only the pieces seen on screen.
+        const autoscaleInfoProvider = (): LW.AutoscaleInfo | null => {
+          const range = chart.timeScale().getVisibleLogicalRange();
+          if (range === null) return null;
+          let minValue = Number.POSITIVE_INFINITY;
+          let maxValue = Number.NEGATIVE_INFINITY;
+          for (let index = Math.max(0, Math.floor(range.from)); index <= Math.min(points.length - 1, Math.ceil(range.to)); index++) {
+            const point = points[index] as (typeof points)[number];
+            if (point.gap) continue;
+            minValue = Math.min(minValue, point.value);
+            maxValue = Math.max(maxValue, point.value);
+          }
+          return minValue <= maxValue ? { priceRange: { minValue, maxValue } } : null;
+        };
+        const series = chart.addSeries(lw.LineSeries, { lineWidth: 1, ...quietLine, ...options, autoscaleInfoProvider });
         series.setData(
           points.map((point, index) =>
             point.gap ? { time: at(index), value: point.value, color: "transparent" } : { time: at(index), value: point.value },
@@ -531,6 +545,8 @@ export function ProChart(props: {
     if (bars.length > 0) {
       // Indicators: over the price, or each in a pane of its own.
       let pane = 0;
+      /** Words the market structure study puts over and under the candles (TZ 17.62). */
+      const studyMarks: LW.SeriesMarker<Time>[] = [];
       for (const plot of plots) {
         const own = plot.pane === "own";
         const index = own ? (pane += 1) : 0;
@@ -580,6 +596,35 @@ export function ProChart(props: {
           segments(side("high"), { ...dashed, color: bad });
           segments(side("low"), { ...dashed, color: good });
         }
+        if (plot.structure !== null) {
+          for (const swing of plot.structure.swings) {
+            if (swing.label === null) continue;
+            studyMarks.push({
+              time: at(swing.index),
+              position: swing.kind === "high" ? "aboveBar" : "belowBar",
+              shape: "circle",
+              size: 0.4,
+              color: muted,
+              text: swing.label,
+            });
+          }
+          const broken = (direction: "up" | "down"): Segment[] =>
+            (plot.structure?.breaks ?? [])
+              .filter((item) => item.direction === direction)
+              .map((item) => ({ from: item.fromIndex, to: item.index, value: item.price }));
+          segments(broken("up"), { lineStyle: lw.LineStyle.Dashed, lineWidth: 1, color: good });
+          segments(broken("down"), { lineStyle: lw.LineStyle.Dashed, lineWidth: 1, color: bad });
+          for (const item of plot.structure.breaks) {
+            studyMarks.push({
+              time: at(item.index),
+              position: item.direction === "up" ? "aboveBar" : "belowBar",
+              shape: "circle",
+              size: 0.4,
+              color: item.direction === "up" ? good : bad,
+              text: item.type,
+            });
+          }
+        }
       }
       // Every indicator pane gets the same height and the price keeps the rest. The
       // shares are set as proportions: they hold whatever order the chart lays itself out in.
@@ -591,7 +636,7 @@ export function ProChart(props: {
       // the moments the strategy named, and the trend line of ThreeTouch.
       const first = bars[0] as ChartBar;
       const last = bars[bars.length - 1] as ChartBar;
-      const markers: LW.SeriesMarker<Time>[] = [];
+      const markers: LW.SeriesMarker<Time>[] = [...studyMarks];
       const stops: Segment[] = [];
       const takes: Segment[] = [];
       const levels: Segment[] = [];

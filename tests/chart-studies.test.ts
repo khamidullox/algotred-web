@@ -66,7 +66,7 @@ describe("the catalogue", () => {
       for (const item of output.legend) expect([0, bars.length], definition.kind).toContain(item.values.length);
       // Something is there to see on the last bar.
       const numbers = [...output.lines.map((line) => line.values), ...(output.histogram === null ? [] : [output.histogram.values])];
-      const seen = numbers.some((values) => Number.isFinite(values.at(-1))) || (output.swings ?? []).length > 0;
+      const seen = numbers.some((values) => Number.isFinite(values.at(-1))) || (output.swings ?? []).length > 0 || (output.structure?.swings ?? []).length > 0;
       expect(seen, definition.kind).toBe(true);
     }
   });

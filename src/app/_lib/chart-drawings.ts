@@ -2,7 +2,8 @@
 // each tool is, how a drawing is kept in the browser, and the arithmetic the
 // chart needs to place, draw and pick one. Points are kept as UTC seconds and
 // prices, not as bar numbers, so a drawing stays where it was on every
-// timeframe and after more history is loaded.
+// timeframe and after more history is loaded. Arrows, long and short
+// positions and the names of lines since TZ 17.62.
 import { STUDY_COLORS, STUDY_COLOR_NAMES } from "./chart-studies";
 
 export interface DrawPoint {
@@ -11,7 +12,7 @@ export interface DrawPoint {
   readonly price: number;
 }
 
-export const DRAW_KINDS = ["segment", "ray", "line", "hray", "level", "vline", "channel", "rect", "fib", "measure", "text"] as const;
+export const DRAW_KINDS = ["segment", "ray", "line", "hray", "level", "vline", "channel", "rect", "fib", "measure", "text", "arrow", "long", "short"] as const;
 export type DrawKind = (typeof DRAW_KINDS)[number];
 
 export interface Drawing {
@@ -21,12 +22,15 @@ export interface Drawing {
   readonly color: string;
   /** The words of a text note; empty for every other kind. */
   readonly text: string;
+  /** The name the person gave a line or figure, written next to it; empty when none (and for a note). */
+  readonly label: string;
 }
 
-export type DrawGroup = "lines" | "shapes" | "other";
+export type DrawGroup = "lines" | "shapes" | "positions" | "other";
 export const DRAW_GROUP_TITLES: Readonly<Record<DrawGroup, string>> = {
   lines: "Линии",
   shapes: "Каналы и фигуры",
+  positions: "Позиции",
   other: "Ещё",
 };
 
@@ -55,7 +59,44 @@ export const DRAW_TOOLS: readonly DrawTool[] = [
   { kind: "fib", title: "Коррекция Фибоначчи", group: "other", steps: ["Кликните начало движения.", "Кликните конец движения."] },
   { kind: "measure", title: "Линейка", group: "other", steps: ["Кликните, откуда мерить.", "Кликните, докуда мерить."] },
   { kind: "text", title: "Текст", group: "other", steps: ["Кликните, где будет надпись."] },
+  { kind: "arrow", title: "Стрелка", group: "other", steps: ["Кликните, откуда стрелка.", "Кликните, куда она показывает."] },
+  {
+    kind: "long",
+    title: "Длинная позиция",
+    group: "positions",
+    steps: ["Кликните вход: свеча и цена.", "Кликните стоп ниже входа: по нему же встанет правый край.", "Кликните тейк выше входа."],
+  },
+  {
+    kind: "short",
+    title: "Короткая позиция",
+    group: "positions",
+    steps: ["Кликните вход: свеча и цена.", "Кликните стоп выше входа: по нему же встанет правый край.", "Кликните тейк ниже входа."],
+  },
 ];
+
+/** The facts of a long or short position drawn on the chart: what the box says. */
+export interface PositionFacts {
+  readonly entry: number;
+  readonly stop: number;
+  readonly take: number;
+  /** Distance from the entry to the stop and to the take, in price; positive when on the right side. */
+  readonly risk: number;
+  readonly reward: number;
+  /** Reward over risk; null when the stop is not on the losing side of the entry. */
+  readonly ratio: number | null;
+  /** False when the stop or the take sits on the wrong side of the entry for this direction. */
+  readonly sound: boolean;
+}
+
+export function positionFacts(kind: "long" | "short", points: readonly DrawPoint[]): PositionFacts {
+  const entry = (points[0] as DrawPoint).price;
+  const stop = (points[1] ?? points[0] as DrawPoint).price;
+  const take = (points[2] ?? points[0] as DrawPoint).price;
+  const sign = kind === "long" ? 1 : -1;
+  const risk = sign * (entry - stop);
+  const reward = sign * (take - entry);
+  return { entry, stop, take, risk, reward, ratio: risk > 0 ? reward / risk : null, sound: risk > 0 && reward > 0 };
+}
 
 export function drawTool(kind: DrawKind): DrawTool {
   return DRAW_TOOLS.find((tool) => tool.kind === kind) as DrawTool;
@@ -85,6 +126,7 @@ export const DRAW_COLOR_NAMES: Readonly<Record<string, string>> = {
 /** Per instrument; older drawings beyond it are not read back. */
 export const MAX_DRAWINGS = 200;
 export const MAX_TEXT = 120;
+export const MAX_LABEL = 40;
 
 let made = 0;
 export function newDrawingId(): string {
@@ -100,7 +142,13 @@ export function makeDrawing(kind: DrawKind, points: readonly DrawPoint[], digits
     points: points.map((point) => ({ time: Math.round(point.time), price: Number(point.price.toFixed(digits)) })),
     color: DRAW_COLORS.includes(color) ? color : DEFAULT_DRAW_COLOR,
     text: kind === "text" ? text.trim().slice(0, MAX_TEXT) : "",
+    label: "",
   };
+}
+
+/** A name as it is kept: one line, trimmed, not longer than MAX_LABEL. */
+export function cleanLabel(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, MAX_LABEL);
 }
 
 const isPoint = (value: unknown): value is DrawPoint =>
@@ -115,7 +163,7 @@ const samePoint = (a: DrawPoint, b: DrawPoint): boolean => a.time === b.time && 
 function readDrawing(item: unknown, fallbackId: string): Drawing | null {
   if (typeof item === "number") {
     // The page before TZ 17.57 kept a list of prices: horizontal lines.
-    return Number.isFinite(item) ? { id: fallbackId, kind: "level", points: [{ time: 0, price: item }], color: DEFAULT_DRAW_COLOR, text: "" } : null;
+    return Number.isFinite(item) ? { id: fallbackId, kind: "level", points: [{ time: 0, price: item }], color: DEFAULT_DRAW_COLOR, text: "", label: "" } : null;
   }
   if (typeof item !== "object" || item === null) return null;
   const raw = item as Record<string, unknown>;
@@ -124,13 +172,13 @@ function readDrawing(item: unknown, fallbackId: string): Drawing | null {
   // The two kinds of TZ 17.57 kept their points under other names.
   if (raw.points === undefined && raw.kind === "level") {
     return typeof raw.price === "number" && Number.isFinite(raw.price)
-      ? { id, kind: "level", points: [{ time: 0, price: raw.price }], color, text: "" }
+      ? { id, kind: "level", points: [{ time: 0, price: raw.price }], color, text: "", label: "" }
       : null;
   }
   if (raw.points === undefined && raw.kind === "segment") {
     const { from, to } = raw;
     return isPoint(from) && isPoint(to) && !samePoint(from, to)
-      ? { id, kind: "segment", points: [{ time: from.time, price: from.price }, { time: to.time, price: to.price }], color, text: "" }
+      ? { id, kind: "segment", points: [{ time: from.time, price: from.price }, { time: to.time, price: to.price }], color, text: "", label: "" }
       : null;
   }
   const kind = raw.kind;
@@ -145,7 +193,8 @@ function readDrawing(item: unknown, fallbackId: string): Drawing | null {
     text = typeof raw.text === "string" ? raw.text.trim().slice(0, MAX_TEXT) : "";
     if (text === "") return null;
   }
-  return { id, kind: drawKind, points: clean, color, text };
+  const label = drawKind === "text" || typeof raw.label !== "string" ? "" : cleanLabel(raw.label);
+  return { id, kind: drawKind, points: clean, color, text, label };
 }
 
 /**
@@ -258,6 +307,16 @@ export function distanceToSegment(p: Px, a: Px, b: Px): number {
   return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
 }
 
+/** The two strokes of an arrow's head at `tip`, coming from `from`. */
+export function arrowHead(from: Px, tip: Px, size = 10): readonly (readonly [Px, Px])[] {
+  const angle = Math.atan2(tip.y - from.y, tip.x - from.x);
+  const wing = (turn: number): Px => ({ x: tip.x - size * Math.cos(angle + turn), y: tip.y - size * Math.sin(angle + turn) });
+  return [
+    [tip, wing(Math.PI / 7)],
+    [tip, wing(-Math.PI / 7)],
+  ];
+}
+
 /** What a drawing looks like on screen: lines, a filled area, and the handles its points are dragged by. */
 export interface Shape {
   readonly lines: readonly (readonly [Px, Px])[];
@@ -335,6 +394,32 @@ export function shapeOf(kind: DrawKind, points: readonly Px[], width: number, he
     }
     case "text":
       return none;
+    case "arrow":
+      return { ...none, lines: [[a, b], ...(a.x === b.x && a.y === b.y ? [] : arrowHead(a, b))] };
+    case "long":
+    case "short": {
+      // From the entry to the stop's moment; the take and the stop are horizontal lines across it.
+      const c = (points[2] ?? a) as Px;
+      const left = Math.min(a.x, b.x);
+      const right = Math.max(a.x, b.x) === left ? left + 40 : Math.max(a.x, b.x);
+      const across = (y: number): readonly [Px, Px] => [
+        { x: left, y },
+        { x: right, y },
+      ];
+      const top = Math.min(b.y, c.y, a.y);
+      const bottom = Math.max(b.y, c.y, a.y);
+      return {
+        lines: [across(a.y), across(b.y), across(c.y)],
+        dashed: [],
+        area: [
+          { x: left, y: top },
+          { x: right, y: top },
+          { x: right, y: bottom },
+          { x: left, y: bottom },
+        ],
+        handles: [a, { x: right, y: b.y }, { x: right, y: c.y }],
+      };
+    }
   }
 }
 

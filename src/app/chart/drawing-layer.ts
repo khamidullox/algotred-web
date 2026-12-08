@@ -10,6 +10,7 @@ import {
   logicalToTime,
   measureFacts,
   pointCount,
+  positionFacts,
   shapeOf,
   timeToLogical,
   type DrawKind,
@@ -225,7 +226,7 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
         const points = [...draft.points, draft.pointer];
         // Before the last click the figure is drawn with the pointer in place of the points still to come.
         while (points.length < pointCount(draft.kind)) points.push(draft.pointer);
-        this.paint(context, { id: "draft", kind: draft.kind, points, color: "var(--accent)", text: draft.kind === "text" ? "…" : "" }, true, true);
+        this.paint(context, { id: "draft", kind: draft.kind, points, color: "var(--accent)", text: draft.kind === "text" ? "…" : "", label: "" }, true, true);
       }
     });
   }
@@ -241,7 +242,9 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     context.fillStyle = color;
     context.lineWidth = selected ? 2 : 1.5;
 
-    if (shape.area.length >= 3) {
+    const position = drawing.kind === "long" || drawing.kind === "short";
+    if (position) this.paintZones(context, drawing, points);
+    else if (shape.area.length >= 3) {
       context.beginPath();
       shape.area.forEach((point, index) => (index === 0 ? context.moveTo(point.x, point.y) : context.lineTo(point.x, point.y)));
       context.closePath();
@@ -269,6 +272,8 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     if (drawing.kind === "fib") this.paintFibLabels(context, drawing, shape);
     if (drawing.kind === "measure") this.paintMeasure(context, drawing, points, color);
     if (drawing.kind === "text") this.paintNote(context, drawing, points[0] as Px, color, selected);
+    if (position) this.paintPosition(context, drawing, shape);
+    if (drawing.label !== "") this.paintLabel(context, drawing.label, shape, points, color, position ? 22 : 4);
 
     if (selected && !draft) {
       context.lineWidth = 1.5;
@@ -322,6 +327,64 @@ export class DrawingLayer implements LW.ISeriesPrimitive<LW.Time> {
     context.textBaseline = "middle";
     context.fillText(lines[0] as string, x + width / 2, y + 11);
     context.fillText(lines[1] as string, x + width / 2, y + 25);
+  }
+
+  /** A long or short position: red between the entry and the stop, green between the entry and the take. */
+  private paintZones(context: Context, drawing: Drawing, points: readonly Px[]): void {
+    const a = points[0] as Px;
+    const b = (points[1] ?? a) as Px;
+    const c = (points[2] ?? a) as Px;
+    const left = Math.min(a.x, b.x);
+    const right = Math.max(a.x, b.x) === left ? left + 40 : Math.max(a.x, b.x);
+    const zone = (y: number, color: string): void => {
+      context.fillStyle = alpha(cssValue(color), 0.18);
+      context.fillRect(left, Math.min(a.y, y), right - left, Math.abs(y - a.y));
+    };
+    zone(b.y, "var(--danger)");
+    zone(c.y, "var(--good)");
+    context.fillStyle = cssValue(drawing.color);
+  }
+
+  private paintPosition(context: Context, drawing: Drawing, shape: Shape): void {
+    const facts = positionFacts(drawing.kind === "short" ? "short" : "long", drawing.points);
+    const [entryLine, stopLine, takeLine] = shape.lines as [readonly [Px, Px], readonly [Px, Px], readonly [Px, Px]];
+    const percent = (to: number): string => (facts.entry === 0 ? "" : ` (${((Math.abs(to - facts.entry) / facts.entry) * 100).toFixed(2)}%)`);
+    const tag = (line: readonly [Px, Px], text: string, color: string, above: boolean): void => {
+      context.font = FONT;
+      const width = context.measureText(text).width + 10;
+      const x = Math.max(2, Math.min(this.size.width - width - 2, line[0].x + 2));
+      const y = above ? line[0].y - 19 : line[0].y + 3;
+      context.fillStyle = cssValue(color);
+      roundRect(context, x, y, width, 16, 3);
+      context.fill();
+      context.fillStyle = "#0b0f14";
+      context.textAlign = "left";
+      context.textBaseline = "middle";
+      context.fillText(text, x + 5, y + 8);
+    };
+    // The take's tag sits outside the box, away from the entry; the stop's too.
+    const takeAbove = takeLine[0].y <= entryLine[0].y;
+    const stopAbove = stopLine[0].y < entryLine[0].y;
+    tag(takeLine, `Тейк ${facts.take.toFixed(this.digits)}${percent(facts.take)}`, "var(--good)", takeAbove);
+    tag(stopLine, `Стоп ${facts.stop.toFixed(this.digits)}${percent(facts.stop)}`, "var(--danger)", stopAbove);
+    const ratio = facts.sound && facts.ratio !== null ? `риск : прибыль = 1 : ${facts.ratio.toFixed(2)}` : "стоп или тейк не с той стороны";
+    tag(entryLine, `${drawing.kind === "short" ? "Продажа" : "Покупка"} ${facts.entry.toFixed(this.digits)} · ${ratio}`, facts.sound ? drawing.color : "var(--danger)", !takeAbove);
+  }
+
+  /** The name of a line or figure, over its first line, in its colour. */
+  private paintLabel(context: Context, label: string, shape: Shape, points: readonly Px[], color: string, lift: number): void {
+    context.font = FONT;
+    const width = context.measureText(label).width;
+    const first = shape.lines[0];
+    let at: Px = first === undefined ? (points[0] as Px) : first[0].x <= first[1].x ? first[0] : first[1];
+    if (shape.area.length >= 3) at = { x: Math.min(...shape.area.map((p) => p.x)), y: Math.min(...shape.area.map((p) => p.y)) };
+    if (first !== undefined && first[0].x === first[1].x) at = { x: first[0].x, y: 16 };
+    const x = Math.max(4, Math.min(this.size.width - width - 4, at.x + 4));
+    const y = Math.max(12, Math.min(this.size.height - 4, at.y - lift));
+    context.fillStyle = color;
+    context.textAlign = "left";
+    context.textBaseline = "bottom";
+    context.fillText(label, x, y);
   }
 
   private paintNote(context: Context, drawing: Drawing, at: Px, color: string, selected: boolean): void {

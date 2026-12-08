@@ -29,7 +29,7 @@ import {
   type Bands,
   type VwapAnchor,
 } from "./chart-indicators";
-import { atr, channel, rsiWilder, sma, swingLevels, type SwingLevel } from "./chart-math";
+import { atr, channel, marketStructure, rsiWilder, sma, swingLevels, type MarketStructure, type SwingLevel } from "./chart-math";
 
 /**
  * Line colours in the order they are given out. Checked with the dataviz
@@ -80,7 +80,8 @@ export type StudyKind =
   | "mfi"
   | "cmf"
   | "donchian"
-  | "swings";
+  | "swings"
+  | "structure";
 
 export type StudyGroup = "averages" | "channels" | "trend" | "oscillators" | "strength" | "volume" | "levels";
 
@@ -140,10 +141,12 @@ export interface StudyOutput {
   /** Decimals of the values; null means as many as the instrument's price has. */
   readonly decimals: number | null;
   readonly swings: readonly SwingLevel[] | null;
+  /** Swing labels and breaks of the market structure study; null for every other one. */
+  readonly structure: MarketStructure | null;
   readonly legend: readonly StudyLegendItem[];
 }
 
-type Drawn = Pick<StudyOutput, "lines" | "legend"> & Partial<Pick<StudyOutput, "histogram" | "guides" | "decimals" | "swings">>;
+type Drawn = Pick<StudyOutput, "lines" | "legend"> & Partial<Pick<StudyOutput, "histogram" | "guides" | "decimals" | "swings" | "structure">>;
 type Params = Readonly<Record<string, number>>;
 
 export interface StudyDefinition {
@@ -619,6 +622,23 @@ export const STUDIES: readonly StudyDefinition[] = [
       legend: [{ label: "уровни разворотов", color: SPLIT_COLOR, values: [] }],
     }),
   },
+  {
+    kind: "structure",
+    short: "Структура",
+    name: "Структура рынка (HH, HL, BOS, CHoCH)",
+    about:
+      "Развороты ±N свечей с подписями: HH — максимум выше прошлого максимума, LH — ниже; HL — минимум выше прошлого минимума, LL — ниже. BOS — закрытие за последним непробитым разворотом в сторону прошлого пробоя, CHoCH — против неё. Подпись появляется только через N свечей после разворота, пробой — на закрытии свечи. Это описание графика, не сигнал: вход по слому структуры проверен в ТЗ 17.25 на 14 753 сделках — около нуля до издержек и минус после них; пробой уровня, ретест и ложный пробой тоже проверены без преимущества.",
+    group: "levels",
+    pane: "price",
+    params: [param("wings", "Свечей с каждой стороны", 2, 50, 1, 5)],
+    colored: false,
+    title: (params) => `Структура ±${of(params, "wings")}`,
+    draw: (params, bars) => ({
+      lines: [],
+      structure: marketStructure(bars, of(params, "wings")),
+      legend: [{ label: "пробои вверх и вниз", color: SPLIT_COLOR, values: [] }],
+    }),
+  },
 ];
 
 const BY_KIND = new Map<string, StudyDefinition>(STUDIES.map((definition) => [definition.kind, definition]));
@@ -815,6 +835,19 @@ export function buildStudy(instance: StudyInstance, bars: readonly ChartBar[], r
     guides: first.guides ?? [],
     decimals: first.decimals ?? null,
     swings: first.swings == null ? null : [...first.swings, ...(second?.swings ?? []).map(moved)],
+    structure:
+      first.structure == null
+        ? null
+        : {
+            swings: [
+              ...first.structure.swings,
+              ...(second?.structure?.swings ?? []).map((swing) => ({ ...swing, index: swing.index + restart, knownIndex: swing.knownIndex + restart })),
+            ],
+            breaks: [
+              ...first.structure.breaks,
+              ...(second?.structure?.breaks ?? []).map((item) => ({ ...item, index: item.index + restart, fromIndex: item.fromIndex + restart })),
+            ],
+          },
     legend: first.legend.map((item, index) => ({ ...item, values: joined(item.values, second?.legend[index]?.values) })),
   };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChartBar } from "../src/app/_lib/api-types";
-import { aggregateH4, barAtOrBefore, channel, exitBarIndex, lanes, swingLevels, withGaps } from "../src/app/_lib/chart-math";
+import { aggregateH4, barAtOrBefore, channel, exitBarIndex, lanes, marketStructure, swingLevels, withGaps } from "../src/app/_lib/chart-math";
 
 const HOUR = 3600;
 /** Server time two hours ahead of UTC, as in Athens winter time. */
@@ -143,5 +143,42 @@ describe("withGaps", () => {
 
   it("returns null for a row without values", () => {
     expect(withGaps([null, null])).toBeNull();
+  });
+});
+
+describe("marketStructure (TZ 17.62)", () => {
+  // Up in steps, then a fall through the last higher low.
+  const closes = [1, 3, 2, 4, 3, 5, 4, 2, 1, 2];
+  const bars = closes.map((close, i) => bar(i, close + 0.1, close - 0.1, close));
+
+  it("labels swings against the previous one of their side", () => {
+    const { swings } = marketStructure(bars, 1);
+    expect(swings.map((swing) => [swing.kind, swing.index, swing.label])).toEqual([
+      ["high", 1, null],
+      ["low", 2, null],
+      ["high", 3, "HH"],
+      ["low", 4, "HL"],
+      ["high", 5, "HH"],
+      ["low", 8, "LL"],
+    ]);
+  });
+
+  it("calls a break along the structure BOS and one against it CHoCH, on the close", () => {
+    const { breaks } = marketStructure(bars, 1);
+    expect(breaks.map((item) => [item.type, item.direction, item.fromIndex, item.index])).toEqual([
+      ["BOS", "up", 1, 3],
+      ["BOS", "up", 3, 5],
+      ["CHoCH", "down", 4, 7],
+    ]);
+    expect(breaks[2]?.price).toBeCloseTo(2.9, 10);
+  });
+
+  it("does not look ahead: on the bars up to any moment it says what it said then", () => {
+    const full = marketStructure(bars, 1);
+    for (let end = 0; end < bars.length; end++) {
+      const part = marketStructure(bars.slice(0, end + 1), 1);
+      expect(part.swings).toEqual(full.swings.filter((swing) => swing.knownIndex <= end));
+      expect(part.breaks).toEqual(full.breaks.filter((item) => item.index <= end));
+    }
   });
 });

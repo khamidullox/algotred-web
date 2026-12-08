@@ -40,7 +40,9 @@ import {
   DRAW_GROUP_TITLES,
   DRAW_TOOLS,
   drawTool,
+  cleanLabel,
   MAX_DRAWINGS,
+  MAX_LABEL,
   parseDrawings,
   type DrawGroup,
   type DrawKind,
@@ -62,6 +64,8 @@ const SETUP_KEY = "algotred-chart-setup";
 const DRAWINGS_KEY = "algotred-chart-drawings";
 const OLD_LINES_KEY = "algotred-chart-lines";
 const HIDDEN_KEY = "algotred-chart-drawings-hidden";
+/** How many changes of one instrument's drawings can be undone. */
+const HISTORY_LIMIT = 100;
 
 /** The picture of each drawing tool in the bar. */
 const DRAW_ICONS: Readonly<Record<DrawKind, IconName>> = {
@@ -76,8 +80,11 @@ const DRAW_ICONS: Readonly<Record<DrawKind, IconName>> = {
   fib: "fib",
   measure: "ruler",
   text: "text",
+  arrow: "arrow",
+  long: "long",
+  short: "short",
 };
-const DRAW_GROUPS: readonly DrawGroup[] = ["lines", "shapes", "other"];
+const DRAW_GROUPS: readonly DrawGroup[] = ["lines", "shapes", "positions", "other"];
 
 interface Loaded {
   readonly key: string;
@@ -186,6 +193,29 @@ export function ChartWorkspace({
 
   const [setup, setSetup] = useState<ChartSetup>(DEFAULT_SETUP);
   const [allDrawings, setAllDrawings] = useState<Record<string, Drawing[]>>({});
+  /** The drawings as last set, read by the edits below without waiting for a render. */
+  const drawingsNow = useRef<Record<string, Drawing[]>>({});
+  /** Undo and redo, per instrument (TZ 17.62): the lists before each edit and the ones undone. */
+  const history = useRef<Record<string, { past: Drawing[][]; future: Drawing[][] }>>({});
+  const [, setHistoryTick] = useState(0);
+  const putDrawings = useCallback((target: string, list: Drawing[]) => {
+    const next = { ...drawingsNow.current, [target]: list };
+    drawingsNow.current = next;
+    setAllDrawings(next);
+  }, []);
+  /** Every change of the drawings goes through here, so it can be undone. */
+  const editDrawings = useCallback(
+    (target: string, change: (list: readonly Drawing[]) => readonly Drawing[]) => {
+      const before = drawingsNow.current[target] ?? [];
+      const after = [...change(before)];
+      if (after.length === before.length && after.every((item, index) => item === before[index])) return;
+      const record = history.current[target] ?? { past: [], future: [] };
+      history.current[target] = { past: [...record.past, before].slice(-HISTORY_LIMIT), future: [] };
+      putDrawings(target, after);
+      setHistoryTick((tick) => tick + 1);
+    },
+    [putDrawings],
+  );
   /** True once the browser's copy has been read: nothing is saved over it before that. */
   const [restored, setRestored] = useState(false);
   const [tool, setTool] = useState<Tool>("none");
@@ -212,7 +242,9 @@ export function ChartWorkspace({
 
   useEffect(() => {
     setSetup(parseSetup(readStored(SETUP_KEY)));
-    setAllDrawings(parseDrawings(readStored(DRAWINGS_KEY) ?? readStored(OLD_LINES_KEY)));
+    const saved = parseDrawings(readStored(DRAWINGS_KEY) ?? readStored(OLD_LINES_KEY));
+    drawingsNow.current = saved;
+    setAllDrawings(saved);
     setDrawingsHidden(readStored(HIDDEN_KEY) === "true");
     setRestored(true);
   }, []);
@@ -235,11 +267,7 @@ export function ChartWorkspace({
       if (target !== null && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA")) return;
       if ((event.key === "Delete" || event.key === "Backspace") && selected !== null && tool === "none") {
         event.preventDefault();
-        setAllDrawings((now) => {
-          const next: Record<string, Drawing[]> = {};
-          for (const [key, list] of Object.entries(now)) next[key] = list.filter((item) => item.id !== selected);
-          return next;
-        });
+        editDrawings(symbol, (list) => list.filter((item) => item.id !== selected));
         setSelected(null);
         return;
       }
@@ -250,7 +278,7 @@ export function ChartWorkspace({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [tool, expanded, selected]);
+  }, [tool, expanded, selected, symbol, editDrawings]);
 
   // The page under a chart that fills the window does not scroll.
   useEffect(() => {
@@ -531,20 +559,51 @@ export function ChartWorkspace({
   };
 
   const drawings = useMemo(() => allDrawings[symbol] ?? [], [allDrawings, symbol]);
-  const setDrawings = (change: (list: readonly Drawing[]) => readonly Drawing[]): void =>
-    setAllDrawings((now) => ({ ...now, [symbol]: [...change(now[symbol] ?? [])] }));
+  const setDrawings = (change: (list: readonly Drawing[]) => readonly Drawing[]): void => editDrawings(symbol, change);
   const onDraw = useCallback(
     (drawing: Drawing) => {
-      setAllDrawings((now) => ({ ...now, [symbol]: [...(now[symbol] ?? []), drawing].slice(-MAX_DRAWINGS) }));
+      editDrawings(symbol, (list) => [...list, drawing].slice(-MAX_DRAWINGS));
       setTool("none");
       setSelected(drawing.id);
     },
-    [symbol],
+    [symbol, editDrawings],
   );
   const onChangeDrawing = useCallback(
-    (drawing: Drawing) => setAllDrawings((now) => ({ ...now, [symbol]: (now[symbol] ?? []).map((item) => (item.id === drawing.id ? drawing : item)) })),
-    [symbol],
+    (drawing: Drawing) => editDrawings(symbol, (list) => list.map((item) => (item.id === drawing.id ? drawing : item))),
+    [symbol, editDrawings],
   );
+  const steps = history.current[symbol] ?? { past: [], future: [] };
+  const travel = useCallback(
+    (back: boolean) => {
+      const record = history.current[symbol];
+      const from = back ? record?.past : record?.future;
+      if (record === undefined || from === undefined || from.length === 0) return;
+      const current = drawingsNow.current[symbol] ?? [];
+      const target = from[from.length - 1] as Drawing[];
+      history.current[symbol] = back
+        ? { past: record.past.slice(0, -1), future: [...record.future, current] }
+        : { past: [...record.past, current], future: record.future.slice(0, -1) };
+      putDrawings(symbol, target);
+      setSelected(null);
+      setHistoryTick((tick) => tick + 1);
+    },
+    [symbol, putDrawings],
+  );
+  // Ctrl+Z takes the last change of this instrument's drawings back, Ctrl+Y or Ctrl+Shift+Z puts it again.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target !== null && (target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      // By the key's place, so it works on the Russian layout too.
+      const redo = event.code === "KeyY" || (event.code === "KeyZ" && event.shiftKey);
+      if (event.code !== "KeyZ" && !redo) return;
+      event.preventDefault();
+      travel(!redo);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [travel]);
   const chosen = drawings.find((item) => item.id === selected) ?? null;
   // A drawing of another instrument is not selected here.
   useEffect(() => {
@@ -771,7 +830,8 @@ export function ChartWorkspace({
                   ))}
                   <p className="tv-foot">
                     Щелчок по линии выделяет её: тяните за кружки — меняется точка, за саму линию — она переносится целиком. Delete убирает
-                    выделенную, двойной щелчок по надписи меняет текст. Магнит из настроек вида прижимает точку к цене свечи.
+                    выделенную, Ctrl+Z отменяет последнее изменение, Ctrl+Y повторяет. Над выделенной линией можно дать ей подпись, двойной
+                    щелчок по надписи меняет текст. Позиция: вход, стоп (по нему же правый край), тейк — показывает риск и прибыль, это не сигнал. Магнит из настроек вида прижимает точку к цене свечи.
                   </p>
                 </div>
               )}
@@ -790,6 +850,26 @@ export function ChartWorkspace({
             }}
           >
             <Icon name={drawingsHidden ? "eyeOff" : "eye"} />
+          </button>
+          <button
+            type="button"
+            className="tv-btn icon"
+            title="Отменить (Ctrl+Z)"
+            aria-label="Отменить последнее изменение линий"
+            disabled={steps.past.length === 0}
+            onClick={() => travel(true)}
+          >
+            <Icon name="undo" />
+          </button>
+          <button
+            type="button"
+            className="tv-btn icon"
+            title="Повторить (Ctrl+Y)"
+            aria-label="Повторить отменённое изменение линий"
+            disabled={steps.future.length === 0}
+            onClick={() => travel(false)}
+          >
+            <Icon name="redo" />
           </button>
           <Popover name={`Убрать линии: нарисовано ${drawings.length}`} title="Убрать линии" buttonClass="tv-btn icon" button={<Icon name="trash" />}>
             {(close) => (
@@ -969,6 +1049,29 @@ export function ChartWorkspace({
               <span className="draw-kind" title={drawTool(chosen.kind).title}>
                 <Icon name={DRAW_ICONS[chosen.kind]} size={16} />
               </span>
+              {chosen.kind !== "text" && (
+                <input
+                  key={`${chosen.id}:${chosen.label}`}
+                  className="draw-label"
+                  type="text"
+                  defaultValue={chosen.label}
+                  maxLength={MAX_LABEL}
+                  placeholder="Подпись"
+                  aria-label="Подпись линии"
+                  title="Имя линии на графике: Enter — сохранить"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") event.currentTarget.blur();
+                    if (event.key === "Escape") {
+                      event.currentTarget.value = chosen.label;
+                      event.currentTarget.blur();
+                    }
+                  }}
+                  onBlur={(event) => {
+                    const label = cleanLabel(event.currentTarget.value);
+                    if (label !== chosen.label) onChangeDrawing({ ...chosen, label });
+                  }}
+                />
+              )}
               <span className="draw-colors" role="group" aria-label="Цвет">
                 {DRAW_COLORS.map((color) => (
                   <button

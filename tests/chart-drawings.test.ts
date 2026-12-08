@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  arrowHead,
   barStep,
+  cleanLabel,
   DEFAULT_DRAW_COLOR,
   DRAW_COLORS,
   DRAW_KINDS,
@@ -11,9 +13,11 @@ import {
   logicalToTime,
   makeDrawing,
   MAX_DRAWINGS,
+  MAX_LABEL,
   measureFacts,
   parseDrawings,
   pointCount,
+  positionFacts,
   rayEnd,
   shapeOf,
   timeToLogical,
@@ -24,8 +28,8 @@ describe("parseDrawings", () => {
   it("reads the old list of prices as horizontal lines", () => {
     expect(parseDrawings('{"EURUSD":[1.1,1.2],"XAUUSD":[]}')).toEqual({
       EURUSD: [
-        { id: "d0", kind: "level", points: [{ time: 0, price: 1.1 }], color: DEFAULT_DRAW_COLOR, text: "" },
-        { id: "d1", kind: "level", points: [{ time: 0, price: 1.2 }], color: DEFAULT_DRAW_COLOR, text: "" },
+        { id: "d0", kind: "level", points: [{ time: 0, price: 1.1 }], color: DEFAULT_DRAW_COLOR, text: "", label: "" },
+        { id: "d1", kind: "level", points: [{ time: 0, price: 1.2 }], color: DEFAULT_DRAW_COLOR, text: "", label: "" },
       ],
     });
   });
@@ -41,7 +45,7 @@ describe("parseDrawings", () => {
     });
     expect(parseDrawings(text)).toEqual({
       EURUSD: [
-        { id: "d0", kind: "level", points: [{ time: 0, price: 1.15 }], color: DEFAULT_DRAW_COLOR, text: "" },
+        { id: "d0", kind: "level", points: [{ time: 0, price: 1.15 }], color: DEFAULT_DRAW_COLOR, text: "", label: "" },
         {
           id: "d1",
           kind: "segment",
@@ -51,6 +55,7 @@ describe("parseDrawings", () => {
           ],
           color: DEFAULT_DRAW_COLOR,
           text: "",
+          label: "",
         },
       ],
     });
@@ -63,6 +68,7 @@ describe("parseDrawings", () => {
       points: Array.from({ length: pointCount(kind) }, (_, k) => ({ time: 1000 + k * 60, price: 1.1 + k * 0.01 })),
       color: DRAW_COLORS[index % DRAW_COLORS.length] as string,
       text: kind === "text" ? "заметка" : "",
+      label: kind === "text" ? "" : `имя ${index}`,
     }));
     expect(parseDrawings(JSON.stringify({ EURUSD: list }))).toEqual({ EURUSD: list });
   });
@@ -116,7 +122,7 @@ describe("makeDrawing", () => {
 
   it("has a tool with as many steps as points for every kind", () => {
     expect(DRAW_TOOLS.map((tool) => tool.kind).sort()).toEqual([...DRAW_KINDS].sort());
-    expect(DRAW_KINDS.map(pointCount)).toEqual([2, 2, 2, 1, 1, 1, 3, 2, 2, 2, 1]);
+    expect(DRAW_KINDS.map(pointCount)).toEqual([2, 2, 2, 1, 1, 1, 3, 2, 2, 2, 1, 2, 3, 3]);
   });
 });
 
@@ -216,5 +222,73 @@ describe("screen geometry", () => {
     expect(hitShape(rect, { x: 80, y: 25 })).toBeNull();
     const note = shapeOf("text", [{ x: 10, y: 10 }], 200, 200);
     expect(hitShape(note, { x: 40, y: 15 }, { x: 10, y: 5, width: 50, height: 16 })).toBe("body");
+  });
+});
+
+describe("arrows, positions and names (TZ 17.62)", () => {
+  it("works out a long position: risk, reward and their ratio", () => {
+    const facts = positionFacts("long", [
+      { time: 0, price: 1.1 },
+      { time: 60, price: 1.09 },
+      { time: 60, price: 1.13 },
+    ]);
+    expect(facts.risk).toBeCloseTo(0.01, 10);
+    expect(facts.reward).toBeCloseTo(0.03, 10);
+    expect(facts.ratio).toBeCloseTo(3, 10);
+    expect(facts.sound).toBe(true);
+  });
+
+  it("mirrors a short position and flags a stop on the wrong side", () => {
+    const short = positionFacts("short", [
+      { time: 0, price: 1.1 },
+      { time: 60, price: 1.12 },
+      { time: 60, price: 1.06 },
+    ]);
+    expect(short.ratio).toBeCloseTo(2, 10);
+    expect(short.sound).toBe(true);
+    const wrong = positionFacts("short", [
+      { time: 0, price: 1.1 },
+      { time: 60, price: 1.08 },
+      { time: 60, price: 1.06 },
+    ]);
+    expect(wrong.ratio).toBeNull();
+    expect(wrong.sound).toBe(false);
+  });
+
+  it("draws an arrow's head at its tip, both wings behind it", () => {
+    const head = arrowHead({ x: 0, y: 0 }, { x: 100, y: 0 }, 10);
+    expect(head).toHaveLength(2);
+    for (const [tip, wing] of head) {
+      expect(tip).toEqual({ x: 100, y: 0 });
+      expect(wing.x).toBeLessThan(100);
+      expect(Math.hypot(wing.x - 100, wing.y)).toBeCloseTo(10, 10);
+    }
+    expect(shapeOf("arrow", [{ x: 0, y: 0 }, { x: 100, y: 0 }], 500, 300).lines).toHaveLength(3);
+  });
+
+  it("gives a position three lines from the entry to the stop's moment and a handle on each", () => {
+    const shape = shapeOf("long", [{ x: 50, y: 100 }, { x: 150, y: 140 }, { x: 90, y: 20 }], 500, 300);
+    expect(shape.lines.map(([a, b]) => [a.x, b.x, a.y])).toEqual([
+      [50, 150, 100],
+      [50, 150, 140],
+      [50, 150, 20],
+    ]);
+    expect(shape.handles).toEqual([{ x: 50, y: 100 }, { x: 150, y: 140 }, { x: 150, y: 20 }]);
+    expect(hitShape(shape, { x: 100, y: 60 })).toBe("body");
+    expect(hitShape(shape, { x: 200, y: 60 })).toBeNull();
+  });
+
+  it("keeps a name to one line of at most MAX_LABEL characters, and none on a note", () => {
+    expect(cleanLabel("  уровень \n  недели  ")).toBe("уровень недели");
+    expect(cleanLabel("x".repeat(100))).toHaveLength(MAX_LABEL);
+    const saved = JSON.stringify({
+      EURUSD: [
+        { id: "a", kind: "level", points: [{ time: 0, price: 1.1 }], color: DEFAULT_DRAW_COLOR, text: "", label: "  max   недели " },
+        { id: "b", kind: "text", points: [{ time: 0, price: 1.1 }], color: DEFAULT_DRAW_COLOR, text: "заметка", label: "лишнее" },
+        { id: "c", kind: "level", points: [{ time: 0, price: 1.2 }], color: DEFAULT_DRAW_COLOR, text: "", label: 5 },
+      ],
+    });
+    expect(parseDrawings(saved).EURUSD?.map((item) => item.label)).toEqual(["max недели", "", ""]);
+    expect(makeDrawing("long", [{ time: 0, price: 1 }, { time: 60, price: 0.9 }, { time: 60, price: 1.2 }], 5).label).toBe("");
   });
 });

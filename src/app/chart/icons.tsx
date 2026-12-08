@@ -100,6 +100,23 @@ const ICONS = {
     </>
   ),
   text: <path d="M3.5 4h11M9 4v11M6.5 15h5" />,
+  arrow: <path d="M3 15L15 3M15 3H9.5M15 3v5.5" />,
+  long: (
+    <>
+      <rect x="2.5" y="2.5" width="13" height="7" rx="0.6" {...FILL} opacity="0.3" />
+      <rect x="2.5" y="9.5" width="13" height="6" rx="0.6" {...FILL} opacity="0.12" />
+      <path d="M2.5 9.5h13M5 7.5l2-2 2 1.5 3-3" />
+    </>
+  ),
+  short: (
+    <>
+      <rect x="2.5" y="2.5" width="13" height="6" rx="0.6" {...FILL} opacity="0.12" />
+      <rect x="2.5" y="8.5" width="13" height="7" rx="0.6" {...FILL} opacity="0.3" />
+      <path d="M2.5 8.5h13M5 10.5l2 2 2-1.5 3 3" />
+    </>
+  ),
+  undo: <path d="M6 4.5L3 7.5l3 3M3 7.5h7.5a4 4 0 010 8H8" />,
+  redo: <path d="M12 4.5l3 3-3 3M15 7.5H7.5a4 4 0 000 8H10" />,
   trash: <path d="M3 5h12M7 5V3h4v2M4.8 5l.8 10.5h6.8L13.2 5M7.6 8v4.6M10.4 8v4.6" />,
   sliders: (
     <>
