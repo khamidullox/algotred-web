@@ -7,7 +7,7 @@
 // stamp, so a bar stamped 00:00 "closes" 23 hours before its day does, the
 // daily signal is seen a day late and the entry comes a day after the rule
 // asks for it (TZ 17.22; the runs of 17.18 on these files had that delay).
-// Usage: node research/fetch-yahoo.mjs indices|stocks|futures|futures-hourly
+// Usage: node research/fetch-yahoo.mjs indices|stocks|futures|futures-hourly|vix
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -169,6 +169,13 @@ if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLTo
       console.log(`${name.padEnd(8)} ${ticker.padEnd(10)} ${currency} ${zone.padEnd(18)} rows ${rows.length}, dropped ${dropped}, ${rows[0].date} .. ${rows.at(-1).date}, last close ${rows.at(-1).close.toFixed(2)}`);
     }
     writeFileSync(path.join(OUT, group === "indices" ? "summary.json" : "summary-futures.json"), JSON.stringify(summary, null, 2));
+  } else if (group === "vix") {
+    // The CBOE volatility index (TZ 17.66): what the options market charges for protection on the S&P 500
+    // over the next 30 days. Daily close at 16:15 New York. Not a tradable price: a pointer only.
+    const { rows, dropped, currency, zone } = await fetchDaily("^VIX");
+    write("VIX", rows, 2, 0);
+    writeFileSync(path.join(OUT, "summary-vix.json"), JSON.stringify({ name: "VIX", ticker: "^VIX", currency, zone, rows: rows.length, dropped, first: rows[0].date, last: rows.at(-1).date }, null, 2));
+    console.log(`VIX ^VIX ${currency} ${zone} rows ${rows.length}, dropped ${dropped}, ${rows[0].date} .. ${rows.at(-1).date}`);
   } else if (group === "futures-hourly") {
     for (const [name, ticker] of FUTURES) {
       const { rows, dropped, currency, zone } = await fetchDailyFromHourly(ticker);
@@ -193,6 +200,6 @@ if (process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLTo
     }
     writeFileSync(path.join(OUT, "summary-stocks.json"), JSON.stringify(summary, null, 2));
   } else {
-    throw new Error("usage: node research/fetch-yahoo.mjs indices|stocks|futures|futures-hourly");
+    throw new Error("usage: node research/fetch-yahoo.mjs indices|stocks|futures|futures-hourly|vix");
   }
 }
