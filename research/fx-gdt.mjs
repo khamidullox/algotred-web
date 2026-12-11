@@ -258,6 +258,15 @@ function stats(ts) {
   };
 }
 
+if (mode === "first") { // mechanics check: the first trades of one cell, e.g. "first eve 0 1"
+  const [entry, T, hold] = [process.argv[3] ?? "eve", +(process.argv[4] ?? 0), +(process.argv[5] ?? 1)];
+  for (const p of PAIRS) for (const t of tradesOf(p, entry, T, hold, 1, values).slice(0, 2)) console.log(p, t.entry, "->", t.exit, "auction", f(t.value), "dir", t.dir, "bp", t.bp.toFixed(2), "cost", t.cost.toFixed(2), "swap", t.swap.toFixed(2));
+  const summer = AUCTIONS.findIndex((a) => a.utc >= "2015-07-01");
+  console.log("summer check:", AUCTIONS[summer].utc, "UTC -> eve", ENTRY_KEYS.eve[summer], "am", ENTRY_KEYS.am[summer]);
+  const odd = AUCTIONS.findIndex((a) => a.utc.startsWith("2016-01-05"));
+  console.log("placeholder check:", AUCTIONS[odd].utc, "UTC -> eve", ENTRY_KEYS.eve[odd]);
+  process.exit(0);
+}
 console.log(`entries found: eve ${ENTRY_KEYS.eve.filter(Boolean).length}, am ${ENTRY_KEYS.am.filter(Boolean).length} of ${AUCTIONS.length}; shifts per cell: ${values.length - 2 * MIN_SHIFT + 1}`);
 console.log("bp = move before costs, basis points; noSwap / net = after costs without / with swaps; t by trades; halves by time before costs; ctrl = share of shifts beaten before costs (main reading; the other side is 100 minus it); pairs+ = pairs positive after costs with swaps / without\n");
 console.log([pad("cell", 20), lpad("n", 4), lpad("bp", 7), lpad("t", 6), lpad("cost", 5), lpad("swap", 6), lpad("noSwap", 7), lpad("t", 6), lpad("net", 7), lpad("t", 6), lpad("half1", 7), lpad("half2", 7), lpad("ctrl", 6), lpad("pairs+", 7)].join(" "));
