@@ -215,6 +215,53 @@ function stats(ts) {
   };
 }
 
+if (mode === "past" || mode === "pastdata") {
+  // The same signals on 2004-07 .. 2014-12 (TZ 17.73), before the project's prices start: traded at the
+  // ECB month-end rates, from the end of month t to the end of month t+1. Costs: for each currency the
+  // mean cost of its dollar leg per month on dev (spread, slippage, commission); no swaps (swap-free account).
+  // Informational: the same with cost x2, and a one-month skip (held from the end of t+1 to the end of t+2).
+  const PAST = [];
+  for (const m of MONTHS) {
+    if (m < "2004-07" || m > "2014-12") continue;
+    const next = monthAdd(m, 1), skip = monthAdd(m, 2);
+    const row = { m };
+    for (const name of ["V1", "V2"]) row[name] = Object.fromEntries(CUR.map((c) => [c, signal(name, c, m)]));
+    row.r = Object.fromEntries(CUR.map((c) => [c, (sOf(c, next) - sOf(c, m)) * 1e4]));
+    row.rSkip = Object.fromEntries(CUR.map((c) => [c, skip <= "2015-01" ? (sOf(c, skip) - sOf(c, next)) * 1e4 : NaN]));
+    if (CUR.every((c) => [row.V1[c], row.V2[c], row.r[c]].every(Number.isFinite))) PAST.push(row);
+  }
+  const COST = Object.fromEntries(CUR.map((c) => [c, c === "USD" ? 0 : mean(TRADE.map((r) => legOf(c, r.entry, r.exit, 1).cost))]));
+  const np = PAST.length;
+  console.log(`past months ${np}: signals ${PAST[0].m} .. ${PAST.at(-1).m}; shifts per cell ${np - 2 * MIN_SHIFT + 1}`);
+  console.log("cost per dollar leg and month, bp, mean on dev: " + CUR.filter((c) => c !== "USD").map((c) => `${c} ${COST[c].toFixed(2)}`).join(", "));
+  if (mode === "pastdata") {
+    console.log("\ncheapest .. dearest at the end of each December (V1 | V2):");
+    for (const r of PAST.filter((r) => r.m.endsWith("-12") || r === PAST[0])) console.log(`  ${r.m}  ${ranked(r.V1).join(" ")}  |  ${ranked(r.V2).join(" ")}`);
+    process.exit(0);
+  }
+  const pastMonth = (i, name, k, flip, shift = 0, key = "r", costMult = 1) => {
+    const r = PAST[i], order = ranked(PAST[(i + shift) % np][name]);
+    const legs = [...order.slice(0, k).map((c) => [c, flip]), ...order.slice(-k).map((c) => [c, -flip])];
+    const bp = legs.reduce((a, [c, dir]) => a + dir * r[key][c], 0) / k;
+    const cost = (legs.reduce((a, [c]) => a + COST[c], 0) / k) * costMult;
+    return Number.isFinite(bp) ? { m: r.m, bp, cost, swap: 0 } : null;
+  };
+  const series = (name, k, flip, shift = 0, key = "r", costMult = 1) => PAST.map((_, i) => pastMonth(i, name, k, flip, shift, key, costMult)).filter(Boolean);
+  console.log("\nmain = cheapest k against dearest k; bp per month before costs; net = after the cost estimate, no swaps; ctrl = share of shifts beaten before costs; years+ = years positive after costs; x2 = net with the cost doubled; skip = before costs, held one month later\n");
+  console.log([pad("cell", 14), lpad("n", 4), lpad("bp", 7), lpad("t", 6), lpad("cost", 5), lpad("net", 7), lpad("t", 6), lpad("half1", 7), lpad("half2", 7), lpad("ctrl", 6), lpad("years+", 7), lpad("x2 net", 7), lpad("t", 6), lpad("skip", 7), lpad("t", 6)].join(" "));
+  for (const name of ["V1", "V2"]) for (const k of KS) {
+    const real = mean(series(name, k, 1).map((t) => t.bp));
+    let beaten = 0, total = 0;
+    for (let sh = MIN_SHIFT; sh <= np - MIN_SHIFT; sh++) { total++; if (real > mean(series(name, k, 1, sh).map((t) => t.bp))) beaten++; }
+    for (const flip of [1, -1]) {
+      const s = stats(series(name, k, flip)), x2 = stats(series(name, k, flip, 0, "r", 2)), sk = stats(series(name, k, flip, 0, "rSkip"));
+      const c = flip > 0 ? beaten / total : 1 - beaten / total;
+      console.log([pad(`${name} k${k} ${flip > 0 ? "main" : "other"}`, 14), lpad(s.n, 4), lpad(f(s.bp), 7), lpad(f(s.t, 2), 6), lpad(f(s.cost), 5), lpad(f(s.noSwap), 7), lpad(f(s.tNoSwap, 2), 6), lpad(f(s.h1), 7), lpad(f(s.h2), 7), lpad((c * 100).toFixed(1), 6), lpad(`${s.yNoSwap}/${s.years}`, 7), lpad(f(x2.noSwap), 7), lpad(f(x2.tNoSwap, 2), 6), lpad(f(sk.bp), 7), lpad(f(sk.t, 2), 6)].join(" "));
+    }
+  }
+  process.exit(0);
+}
+
 if (mode === "first") {
   for (const i of [0, 1]) {
     const t = monthOf(i, "V1", 1, 1);
