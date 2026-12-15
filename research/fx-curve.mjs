@@ -22,6 +22,7 @@
 // Usage: node research/fx-curve.mjs data    the series read, ranks by year
 //        node research/fx-curve.mjs first   mechanics check: the first two months of L k1
 //        node research/fx-curve.mjs grid    the grid and the informational variants
+//        node research/fx-curve.mjs detail  after the grid: what the reverse reading of S with k 1 holds
 import { readFileSync } from "node:fs";
 
 const config = JSON.parse(readFileSync("config/default.json", "utf8"));
@@ -213,6 +214,20 @@ function permutations(n) {
   return permutations(n - 1).flatMap((p) => Array.from({ length: n }, (_, at) => [...p.slice(0, at), n - 1, ...p.slice(at)]));
 }
 const PERMS = permutations(CUR.length);
+if (mode === "detail") {
+  // After the grid (TZ 17.76 result): what the reverse reading of S with k 1 holds. Not part of the condition.
+  const ts = series({ name: "S", k: 1, flip: -1 });
+  const legs = {};
+  for (const t of ts) for (const [c, d] of t.legs) { const key = (d > 0 ? "buy " : "sell ") + c; legs[key] = (legs[key] ?? 0) + 1; }
+  console.log("S k1 reverse, legs: " + Object.entries(legs).sort((a, b) => b[1] - a[1]).map(([k, n]) => k + " " + n).join(", "));
+  for (const y of [...new Set(ts.map((t) => t.m.slice(0, 4)))]) { const v = ts.filter((t) => t.m.startsWith(y)).map((t) => t.bp - t.cost); console.log("  " + y + ": " + v.length + " months, swap-free " + f(mean(v)) + " bp a month"); }
+  const withJpy = ts.filter((t) => t.legs.some(([c, d]) => c === "JPY" && d > 0)), without = ts.filter((t) => !t.legs.some(([c, d]) => c === "JPY" && d > 0));
+  console.log("  months buying JPY: " + withJpy.length + ", swap-free " + f(mean(withJpy.map((t) => t.bp - t.cost))) + " (t " + f(tOf(withJpy.map((t) => t.bp - t.cost)), 2) + "); other months: " + without.length + ", " + f(mean(without.map((t) => t.bp - t.cost))) + " (t " + f(tOf(without.map((t) => t.bp - t.cost)), 2) + ")");
+  const fixed = (buy, sells) => ROWS.map((r) => r.r[buy] - mean(sells.map((c) => r.r[c])));
+  for (const sells of [["USD"], ["EUR"], ["USD", "EUR"], CUR.filter((c) => c !== "JPY")]) { const v = fixed("JPY", sells); console.log("  always buy JPY against " + sells.join("+") + ": " + f(mean(v)) + " bp a month before costs (t " + f(tOf(v), 2) + ")"); }
+  process.exit(0);
+}
+
 console.log(`shifts per cell: ${N - 2 * MIN_SHIFT + 1}; label permutations: ${PERMS.length}`);
 console.log("main = buy the k currencies with the biggest signal against the k with the smallest; other = the reverse. bp per month before costs; noSwap / net after costs without / with swaps; halves by time before costs; ctrl / perm = share of shifts / of label permutations beaten before costs; years+ = years positive after costs with swaps / without\n");
 const head = [pad("cell", 16), lpad("n", 4), lpad("bp", 7), lpad("t", 6), lpad("cost", 5), lpad("swap", 6), lpad("noSwap", 7), lpad("t", 6), lpad("net", 7), lpad("t", 6), lpad("half1", 7), lpad("half2", 7), lpad("ctrl", 6), lpad("perm", 6), lpad("years+", 7)].join(" ");
